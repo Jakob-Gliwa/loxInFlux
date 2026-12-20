@@ -7,6 +7,10 @@ use std::{collections::HashSet, path::Path};
 pub struct Config {
     #[serde(skip)]
     pub deprecated_keys: Vec<String>,
+    /// The file this was loaded from: where a learned Miniserver serial and
+    /// certificate key are written back. `None` when parsed from a string.
+    #[serde(skip)]
+    pub source: Option<std::path::PathBuf>,
     pub general: General,
     pub logging: Logging,
     pub miniserver: Miniserver,
@@ -64,7 +68,16 @@ pub struct Miniserver {
     pub password: String,
     pub visu_password: Option<String>,
     pub max_reconnect_attempts: u32,
+    /// How the connection is secured; see [`crate::tls`].
+    pub tls: crate::tls::TlsSetting,
+    /// Old spelling of `tls = "webpki"` on port 443; still honoured.
     pub tls_verify: bool,
+    /// The Miniserver's serial, checked against its Loxone Cloud certificate.
+    /// Learned on the first connection and written back when empty.
+    pub serial: Option<String>,
+    /// The pin under `tls = "pinned"`; the remembered key of the last fully
+    /// verified certificate under the Loxone Cloud modes.
+    pub cert_sha256: Option<String>,
     pub request_timeout: u64,
 }
 impl Default for Miniserver {
@@ -76,22 +89,11 @@ impl Default for Miniserver {
             password: "admin".into(),
             visu_password: None,
             max_reconnect_attempts: 0,
+            tls: crate::tls::TlsSetting::Auto,
             tls_verify: false,
+            serial: None,
+            cert_sha256: None,
             request_timeout: 30,
-        }
-    }
-}
-impl Miniserver {
-    pub fn base_url(&self) -> String {
-        let host = if self.host.contains(':') && !self.host.starts_with('[') {
-            format!("[{}]", self.host)
-        } else {
-            self.host.clone()
-        };
-        match self.port {
-            443 => format!("https://{host}"),
-            80 => format!("http://{host}"),
-            p => format!("http://{host}:{p}"),
         }
     }
 }
@@ -154,6 +156,11 @@ pub struct Mqtt {
     pub password: Option<String>,
     pub topic: String,
     pub client_id: String,
+    /// Connect over TLS (usually port 8883), verified with ring.
+    pub tls: bool,
+    /// PEM CA file trusted instead of the public Mozilla roots, for a broker
+    /// with a self-signed certificate. Relative to the config directory.
+    pub ca_file: Option<std::path::PathBuf>,
 }
 impl Default for Mqtt {
     fn default() -> Self {
@@ -164,6 +171,8 @@ impl Default for Mqtt {
             password: None,
             topic: "loxone/metrics".into(),
             client_id: "loxinflux".into(),
+            tls: false,
+            ca_file: None,
         }
     }
 }
@@ -266,7 +275,15 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let raw =
             std::fs::read_to_string(path).with_context(|| format!("Reading {}", path.display()))?;
-        Self::parse(&raw)
+        let mut config = Self::parse(&raw)?;
+        config.source = Some(path.to_path_buf());
+        if let Some(ca) = config.telegraf.mqtt.ca_file.as_mut()
+            && ca.is_relative()
+            && let Some(dir) = path.parent()
+        {
+            *ca = dir.join(&*ca);
+        }
+        Ok(config)
     }
     pub fn parse(raw: &str) -> Result<Self> {
         // Do not render the TOML source in errors: it may contain passwords.
@@ -372,6 +389,7 @@ impl Config {
         );
         validate_host("miniserver.host", &self.miniserver.host)?;
         ensure!(self.miniserver.port > 0, "miniserver.port must be positive");
+        crate::tls::Endpoint::resolve(&self.miniserver)?;
         match self.telegraf.protocol {
             Protocol::Udp | Protocol::Tcp => {
                 validate_host("telegraf.host", &self.telegraf.host)?;
@@ -402,6 +420,10 @@ impl Config {
                 ensure!(
                     mqtt.password.as_deref().unwrap_or("").len() <= u16::MAX as usize,
                     "telegraf.mqtt.password must fit 65535 bytes"
+                );
+                ensure!(
+                    mqtt.tls || mqtt.ca_file.is_none(),
+                    "telegraf.mqtt.ca_file requires telegraf.mqtt.tls = true"
                 );
             }
             Protocol::Execd => {}
@@ -497,18 +519,6 @@ mod tests {
         }
     }
     #[test]
-    fn urls_match_legacy_ports_and_support_ipv6() {
-        let mut m = Miniserver {
-            host: "::1".into(),
-            ..Default::default()
-        };
-        assert_eq!(m.base_url(), "http://[::1]");
-        m.port = 443;
-        assert_eq!(m.base_url(), "https://[::1]");
-        m.port = 8080;
-        assert_eq!(m.base_url(), "http://[::1]:8080");
-    }
-    #[test]
     fn active_endpoints_are_validated_before_connecting() {
         for host in [
             "",
@@ -553,6 +563,35 @@ mod tests {
             config.miniserver.host = host.into();
             config.validate().unwrap();
         }
+    }
+    #[test]
+    fn mqtt_ca_file_needs_tls_and_resolves_against_the_config_directory() {
+        let toml = "[telegraf]\nprotocol = 'mqtt'\n[telegraf.mqtt]\nca_file = 'certs/ca.pem'\n";
+        let Err(error) = Config::parse(toml) else {
+            panic!("ca_file without tls must be rejected")
+        };
+        let error = error.to_string();
+        assert!(error.contains("ca_file requires"), "{error}");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            toml.replace("[telegraf.mqtt]\n", "[telegraf.mqtt]\ntls = true\n"),
+        )
+        .unwrap();
+        let config = Config::load(&path).unwrap();
+        assert!(config.telegraf.mqtt.tls);
+        assert_eq!(
+            config.telegraf.mqtt.ca_file.unwrap(),
+            dir.path().join("certs/ca.pem")
+        );
+        let absolute = "[telegraf.mqtt]\ntls = true\nca_file = '/etc/ca.pem'\n";
+        std::fs::write(&path, absolute).unwrap();
+        assert_eq!(
+            Config::load(&path).unwrap().telegraf.mqtt.ca_file.unwrap(),
+            std::path::PathBuf::from("/etc/ca.pem")
+        );
+        assert!(!Config::default().telegraf.mqtt.tls);
     }
     #[test]
     fn mqtt_fields_obey_wire_byte_lengths_without_disclosing_credentials() {

@@ -2,7 +2,7 @@
 # -------------------------------------
 # 1) Build stage
 # -------------------------------------
-ARG RUST_VERSION=1.99
+ARG RUST_VERSION=1.100.1
 FROM rust:${RUST_VERSION}-slim-bookworm AS builder
 
 # musl, so the result is a static binary with no loader and no libc to ship. That
@@ -69,16 +69,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM scratch
 
 # The binary resolves its config directory from this, so the documented
-# `-v ./config:/app/config` mount is what it reads. Nothing is written to disk.
+# `-v ./config:/app/config` mount is what it reads. The only write is the
+# Miniserver's serial and certificate key into config.toml (see README).
 ENV CONFIG_DIR=/app/config \
     LOG_LEVEL=INFO
 
 WORKDIR /app
 
-# reqwest and the WebSocket client verify against compiled-in webpki roots. The
-# system bundle covers anything that reads the platform trust store instead.
-COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
-
+# No CA bundle: the Miniserver client and MQTT TLS verify against compiled-in
+# webpki roots (or telegraf.mqtt.ca_file); nothing reads the system store.
 COPY --from=builder /out/bin/ /usr/local/bin/
 COPY --from=builder /out/app/ /app/
 

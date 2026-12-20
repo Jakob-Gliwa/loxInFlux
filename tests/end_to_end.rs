@@ -14,20 +14,6 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-fn loxcc(xml: &[u8]) -> Vec<u8> {
-    let body = lz4_flex::block::compress(xml);
-    let mut out = Vec::new();
-    for n in [
-        0xaabbcceeu32,
-        body.len() as u32,
-        xml.len() as u32,
-        crc32fast::hash(xml),
-    ] {
-        out.extend(n.to_le_bytes());
-    }
-    out.extend(body);
-    out
-}
 async fn setup(secured: bool) -> (FakeMiniserver, Config, UdpSocket, u16) {
     setup_extra(secured, false).await
 }
@@ -52,20 +38,12 @@ async fn setup_extra(secured: bool, extra: bool) -> (FakeMiniserver, Config, Udp
         ..Default::default()
     };
     fake_cfg.files.insert(
-        "jdev/sps/LoxAPPversion3".into(),
-        br#"{"LL":{"Code":"200","value":"2026-10-30 12:00:00"}}"#.to_vec(),
-    );
-    fake_cfg.files.insert(
         "dev/fslist/prog/".into(),
         b"sps_0272_20261030120000.LoxCC".to_vec(),
     );
     fake_cfg.files.insert(
         "dev/fsget/prog/sps_0272_20261030120000.LoxCC".into(),
-        loxcc(xml.as_bytes()),
-    );
-    fake_cfg.files.insert(
-        "data/LoxAPP3.json".into(),
-        br#"{"lastModified":"2026-10-30 12:00:00","controls":{}}"#.to_vec(),
+        common::loxcc(xml.as_bytes()),
     );
     let fake = FakeMiniserver::start(fake_cfg).await;
     let output = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -75,6 +53,8 @@ async fn setup_extra(secured: bool, extra: bool) -> (FakeMiniserver, Config, Udp
     let mut config = Config::default();
     config.miniserver.host = "127.0.0.1".into();
     config.miniserver.port = fake.port();
+    // The fake Miniserver speaks plain http.
+    config.miniserver.tls = loxinflux::tls::TlsSetting::Off;
     config.miniserver.user = TEST_USER.into();
     config.miniserver.password = TEST_PASSWORD.into();
     config.miniserver.visu_password = Some(TEST_VISU_PASSWORD.into());
@@ -121,21 +101,8 @@ async fn encrypted_websocket_polling_health_and_shutdown_work_together() {
     );
     let actual = receive_until(&output, "Default=21.23456789123456").await;
     assert!(actual.contains("source=websocket"));
-    let client = reqwest::Client::new();
-    let health = client
-        .get(format!("http://127.0.0.1:{port}/health"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(health.status(), 200);
-    let metrics = client
-        .get(format!("http://127.0.0.1:{port}/metrics"))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
+    assert_eq!(get(port, "/health").await.unwrap().0, 200);
+    let (_, metrics) = get(port, "/metrics").await.unwrap();
     assert!(metrics.contains("loxinflux_values_dropped_total 0"));
     stop.cancel();
     timeout(Duration::from_secs(10), task)
@@ -176,16 +143,8 @@ async fn reconnect_resets_dedup_and_delivers_same_initial_value_again() {
     receive_until(&output, "Default=9.4").await;
     fake.state.session(0).await.abort();
     timeout(Duration::from_secs(3), async {
-        let http = reqwest::Client::new();
         loop {
-            if http
-                .get(format!("http://127.0.0.1:{port}/health"))
-                .send()
-                .await
-                .unwrap()
-                .status()
-                == 503
-            {
+            if get(port, "/health").await.unwrap().0 == 503 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -241,7 +200,7 @@ async fn periodic_version_checks_use_the_websocket_and_skip_loxapp3() {
             .iter()
             .filter(|c| c.cmd == "jdev/sps/LoxAPPversion3")
             .count()
-            < 2
+            < 3
         {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -256,10 +215,12 @@ async fn periodic_version_checks_use_the_websocket_and_skip_loxapp3() {
         .unwrap();
     let gets = fake.state.http_gets();
     let count = |path: &str| gets.iter().filter(|p| p.as_str() == path).count();
-    // Only the startup check and download use HTTP credentials.
-    assert_eq!(count("jdev/sps/LoxAPPversion3"), 1);
+    // Every version check, the startup one included, goes over the
+    // WebSocket; HTTP carries only the token-authenticated download.
+    assert_eq!(count("jdev/sps/LoxAPPversion3"), 0);
     assert_eq!(count("dev/fslist/prog/"), 1);
     assert_eq!(count("data/LoxAPP3.json"), 0);
+    assert_eq!(fake.state.count("data/LoxAPP3.json"), 0);
 }
 
 #[tokio::test]
@@ -271,16 +232,9 @@ async fn failed_poll_stops_its_heartbeat_while_websocket_values_remain_live() {
     receive_until(&output, "Default=9.4").await;
     fake.state.set_poll_refusal(403);
     timeout(Duration::from_secs(5), async {
-        let http = reqwest::Client::new();
         loop {
-            let response: serde_json::Value = http
-                .get(format!("http://127.0.0.1:{port}/health"))
-                .send()
-                .await
-                .unwrap()
-                .json()
-                .await
-                .unwrap();
+            let response: serde_json::Value =
+                serde_json::from_str(&get(port, "/health").await.unwrap().1).unwrap();
             if response["grabber_failed"] == true {
                 break;
             }
@@ -338,11 +292,9 @@ async fn mismatched_poll_response_never_becomes_another_controls_measurement() {
         })
         .await;
         assert!(observed.is_err());
-        let health = reqwest::get(format!("http://127.0.0.1:{port}/health"))
-            .await
-            .unwrap();
-        assert_eq!(health.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
-        let body: serde_json::Value = health.json().await.unwrap();
+        let (status, body) = get(port, "/health").await.unwrap();
+        assert_eq!(status, 503);
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["grabber_failed"], true);
         fake.state.set_poll_mismatch(false);
         receive_until(&output, "Default=9.4").await;
@@ -388,20 +340,33 @@ async fn cancelling_startup_still_releases_the_authenticated_session() {
     );
 }
 
+/// Minimal HTTP/1.1 GET against the monitoring endpoint: (status, body).
+async fn get(port: u16, path: &str) -> std::io::Result<(u16, String)> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+    stream
+        .write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .await?;
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).await?;
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let status = head
+        .get(9..12)
+        .and_then(|code| code.parse().ok())
+        .ok_or_else(|| std::io::Error::other(format!("bad status line: {head}")))?;
+    Ok((status, body.to_owned()))
+}
 async fn wait_health(
     port: u16,
     check: impl Fn(&serde_json::Value) -> bool,
-) -> (reqwest::StatusCode, serde_json::Value) {
+) -> (u16, serde_json::Value) {
     timeout(Duration::from_secs(8), async {
-        let client = reqwest::Client::new();
         loop {
-            if let Ok(response) = client
-                .get(format!("http://127.0.0.1:{port}/health"))
-                .send()
-                .await
-            {
-                let status = response.status();
-                let body: serde_json::Value = response.json().await.unwrap();
+            if let Ok((status, body)) = get(port, "/health").await {
+                let body: serde_json::Value = serde_json::from_str(&body).unwrap();
                 if check(&body) {
                     return (status, body);
                 }
@@ -430,13 +395,8 @@ async fn real_malformed_status_is_exported_and_health_stays_ready() {
     assert!(point.contains("__text__Status="));
     assert!(point.contains("Default=1924984032.0"));
     let (status, _) = wait_health(port, |b| b["status"] == "ok").await;
-    assert_eq!(status, reqwest::StatusCode::OK);
-    let metrics = reqwest::get(format!("http://127.0.0.1:{port}/metrics"))
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
+    assert_eq!(status, 200);
+    let (_, metrics) = get(port, "/metrics").await.unwrap();
     assert!(metrics.contains("grabber_json_repaired_total 1"));
     stop.cancel();
     timeout(Duration::from_secs(10), task)
@@ -458,7 +418,7 @@ async fn unreadable_one_of_two_controls_degrades_without_stale_heartbeat_and_rec
         Some(b"unrepairable".to_vec()),
     );
     let (status, body) = wait_health(port, |b| b["grabber_unreadable_controls"] == 1).await;
-    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(status, 200);
     assert_eq!(body["degraded"], true);
     let mut buf = [0; 65536];
     while output.try_recv(&mut buf).is_ok() {}
@@ -481,14 +441,14 @@ async fn unreadable_one_of_two_controls_degrades_without_stale_heartbeat_and_rec
         Some(b"unrepairable".to_vec()),
     );
     let (status, _) = wait_health(port, |b| b["grabber_unreadable_controls"] == 2).await;
-    assert_eq!(status, reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(status, 503);
     fake.state
         .set_poll_payload(common::uuid(0xa3).to_string(), None);
     fake.state
         .set_poll_payload(common::uuid(0xa4).to_string(), None);
     receive_until(&output, "Polled,").await;
     let (status, _) = wait_health(port, |b| b["grabber_unreadable_controls"] == 0).await;
-    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(status, 200);
     stop.cancel();
     timeout(Duration::from_secs(10), task)
         .await

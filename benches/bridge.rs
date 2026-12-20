@@ -38,33 +38,14 @@ async fn run(dedup: bool) {
         ));
     }
     xml.push_str("</Root>");
-    let body = lz4_flex::block::compress(xml.as_bytes());
-    let mut archive = Vec::new();
-    for n in [
-        0xaabbcceeu32,
-        body.len() as u32,
-        xml.len() as u32,
-        crc32fast::hash(xml.as_bytes()),
-    ] {
-        archive.extend(n.to_le_bytes());
-    }
-    archive.extend(body);
     let mut fake_cfg = FakeConfig::default();
-    fake_cfg.files.insert(
-        "jdev/sps/LoxAPPversion3".into(),
-        br#"{"LL":{"Code":"200","value":"bench"}}"#.to_vec(),
-    );
     fake_cfg.files.insert(
         "dev/fslist/prog/".into(),
         b"sps_0272_20261030120000.LoxCC".to_vec(),
     );
     fake_cfg.files.insert(
         "dev/fsget/prog/sps_0272_20261030120000.LoxCC".into(),
-        archive,
-    );
-    fake_cfg.files.insert(
-        "data/LoxAPP3.json".into(),
-        br#"{"lastModified":"bench","controls":{}}"#.to_vec(),
+        common::loxcc(xml.as_bytes()),
     );
     let fake = FakeMiniserver::start(fake_cfg).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -85,6 +66,8 @@ async fn run(dedup: bool) {
     let mut cfg = Config::default();
     cfg.miniserver.host = "127.0.0.1".into();
     cfg.miniserver.port = fake.port();
+    // The fake Miniserver speaks plain http.
+    cfg.miniserver.tls = loxinflux::tls::TlsSetting::Off;
     cfg.miniserver.user = TEST_USER.into();
     cfg.miniserver.password = TEST_PASSWORD.into();
     cfg.general.grabber = false;

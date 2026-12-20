@@ -1,5 +1,10 @@
 # loxMqttRelay Rust history and performance audit
 
+> Dated snapshot (2026-10-30). Since then the configuration download, LoxCC/ZIP
+> unpacking and TLS to the Miniserver moved into loxwebsocket 0.6; see the
+> CHANGELOG. Statements about `archive.rs`, reqwest and loxwebsocket 0.3.x
+> describe the state at the time.
+
 The [final cross-repository audit](final-audit.md) adds the concluding contract
 matrix, seven additional findings and the current validation record. Measurements
 below remain the dated before/after observations from their respective passes.

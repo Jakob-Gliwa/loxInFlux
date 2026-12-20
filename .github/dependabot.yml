@@ -14,7 +14,7 @@ updates:
     commit-message:
       prefix: "deps"
       include: "scope"
-    # loxwebsocket is pinned exactly (=0.3.2) and is upgraded deliberately.
+    # loxwebsocket is pinned exactly (=x.y.z in Cargo.toml) and is upgraded deliberately.
     ignore:
       - dependency-name: "loxwebsocket"
     groups:

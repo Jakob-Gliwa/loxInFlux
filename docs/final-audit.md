@@ -1,5 +1,10 @@
 # Final cross-repository audit — 2026-10-30
 
+> Dated snapshot (2026-10-30). Since then the configuration download, LoxCC/ZIP
+> unpacking and TLS to the Miniserver moved into loxwebsocket 0.6; see the
+> CHANGELOG. Statements about `archive.rs`, reqwest and loxwebsocket 0.3.x
+> describe the state at the time.
+
 This pass re-enumerated the remote branches and all PR states, checked the
 previous commit inventories, and compared the component boundaries against the
 current Rust implementation. It supplements the [loxInFlux history audit](history-audit.md)
