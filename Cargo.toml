@@ -2,7 +2,7 @@
 name = "loxinflux"
 version = "0.5.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 description = "Loxone Miniserver to Telegraf bridge (Influx line protocol)"
 repository = "https://github.com/Jakob-Gliwa/loxInFlux"
 license = "MIT"
@@ -13,15 +13,15 @@ arc-swap = "1.9"
 axum = "0.8"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
-crc32fast = "1"
 futures-util = "0.3"
 itoa = "1"
-loxwebsocket = "=0.3.2"
-lz4_flex = "0.14"
-quick-xml = "0.41"
+# `config`: download and unpack the Miniserver configuration (LoxCC/zip).
+loxwebsocket = { version = "=0.6.1", features = ["config"] }
+quick-xml = "0.42"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
-rumqttc = { version = "0.25", default-features = false }
+rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
+# Explicit ring provider for MQTT TLS: no aws-lc-rs, same provider as loxwebsocket.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ryu = "1"
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
@@ -29,26 +29,31 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 tokio = { version = "1", features = ["rt", "macros", "net", "time", "sync", "io-util", "io-std", "fs", "signal"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 toml = "1.1"
+# Writes the learned Miniserver serial and key into config.toml, keeping its comments.
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-zip = { version = "9.1.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+webpki-roots = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+# Test fixtures build LoxCC containers.
+crc32fast = "1"
+lz4_flex = "0.14"
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
 percent-encoding = "2.3"
 base64 = "0.23"
 hex = "0.4"
 hmac = "0.13"
-rand = "0.8"
-rsa = { version = "0.9", features = ["pem"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 sha1 = "0.11"
 sha2 = "0.11"
 zerocopy = "0.8"
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 
 [profile.release]
 opt-level = 3

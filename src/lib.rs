@@ -1,5 +1,4 @@
 pub mod app;
-pub mod archive;
 pub mod config;
 pub mod controls;
 mod grabber;
@@ -11,5 +10,6 @@ mod pacer;
 pub mod pipeline;
 pub mod protocol;
 mod stdout;
+pub mod tls;
 pub mod value;
 pub mod writer;

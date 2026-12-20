@@ -1,5 +1,10 @@
 # loxInFlux commit and PR regression audit
 
+> Dated snapshot (2026-10-30). Since then the configuration download, LoxCC/ZIP
+> unpacking and TLS to the Miniserver moved into loxwebsocket 0.6; see the
+> CHANGELOG. Statements about `archive.rs`, reqwest and loxwebsocket 0.3.x
+> describe the state at the time.
+
 Audited 2026-10-30 against old main at
 [`0a62da1`](https://github.com/Jakob-Gliwa/loxInFlux/commit/0a62da1a).
 The GitHub main history and local history agree: **32 commits**. Also inspected

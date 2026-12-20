@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use arc_swap::ArcSwap;
 use bytes::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use loxwebsocket::{ClientEvent, ConnectConfig, LoxClient, LoxHandler, LoxoneUuid, TlsMode};
+use loxwebsocket::{ClientEvent, ConnectConfig, LoxClient, LoxHandler, LoxoneUuid};
 use std::{
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
@@ -46,7 +46,7 @@ impl Handler {
         );
     }
     fn observed(&mut self) {
-        // The pinned 0.3.2 client calls on_raw_payload during authentication
+        // The client (0.6.1 too) calls on_raw_payload during authentication
         // too. All records in that table share its receive time: no clock
         // reads per record, even before Connected/Reconnected arrives.
         metrics::inc(&self.metrics.values_received);
@@ -167,19 +167,8 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<()> {
 }
 
 async fn run_bridge(config: Config, metrics: Arc<Metrics>, stop: CancellationToken) -> Result<()> {
-    let mut loader = Loader::new(&config)?;
-    let initial = tokio::select! {r=loader.load()=>r?.context("Initial configuration unavailable")?,_=stop.cancelled()=>return Ok(())};
-    record_controls(&initial, &metrics, loader.version(), None, "startup");
-    let controls = Arc::new(ArcSwap::from_pointee(initial));
+    let mut loader = Loader::new(&config);
     let (tx, rx) = mpsc::channel(config.telegraf.queue_capacity);
-    let engine = Engine::new(config.clone(), metrics.clone(), controls.load_full());
-    let mut writer = tokio::spawn(write_loop(
-        engine,
-        Writer::new(config.telegraf.clone(), metrics.clone()),
-        rx,
-        config.clone(),
-        metrics.clone(),
-    ));
     let (events, event_rx) = watch::channel(0);
     let overflow = CancellationToken::new();
     let terminal = CancellationToken::new();
@@ -192,41 +181,56 @@ async fn run_bridge(config: Config, metrics: Arc<Metrics>, stop: CancellationTok
         timestamp: metrics::timestamp_ns(),
         received: Instant::now(),
     };
-    let mut ws = ConnectConfig::new(
-        config.miniserver.base_url(),
-        &config.miniserver.user,
-        &config.miniserver.password,
-    );
-    ws.tls = if config.miniserver.tls_verify {
-        TlsMode::WebPki
-    } else {
-        TlsMode::Insecure
-    };
-    ws.client_info = format!("loxInFlux {}", env!("CARGO_PKG_VERSION"));
-    ws.max_reconnect_attempts = config.miniserver.max_reconnect_attempts;
-    ws.command_timeout_secs = config.miniserver.request_timeout;
-    // In 0.3.2, dropping connect() before it returns detaches the supervisor
-    // without a LoxClient whose Drop could stop it. Keep the handshake owned
-    // by a task even if startup is cancelled. An unclaimed successful result
-    // drops the client and requests token revocation/session shutdown. Do not
-    // abort this task: doing so would recreate the upstream cancellation leak.
-    let mut connecting = tokio::spawn(LoxClient::connect(ws, handler));
+    // In 0.3.2 through 0.4.1, dropping connect() before it returned detached
+    // the supervisor without a LoxClient whose Drop could stop it. Keep the
+    // handshake owned by a task even if startup is cancelled. An unclaimed
+    // successful result drops the client and requests token revocation/session
+    // shutdown. Do not abort this task: doing so would recreate the upstream
+    // cancellation leak.
+    let endpoint = crate::tls::Endpoint::resolve(&config.miniserver)?;
+    endpoint.describe(&config.miniserver);
+    let remembers = endpoint.remembers;
+    let mut connecting = tokio::spawn(LoxClient::connect(
+        connect_config(&config, &endpoint),
+        handler,
+    ));
     let connected = tokio::select! {
-        result=&mut connecting=>match result {Ok(result)=>result.map_err(anyhow::Error::from),Err(e)=>Err(e.into())},
-        _=stop.cancelled()=>{writer.abort();return Ok(());},
-        _=overflow.cancelled()=>{writer.abort();bail!("Input queue overflow during initial WebSocket snapshot");},
-        result=&mut writer=>{return result.context("Writer task panicked")?.and_then(|_|Err(anyhow::anyhow!("Writer exited during startup")));},
+        result=&mut connecting=>match result {Ok(result)=>result.map_err(|e| anyhow::anyhow!(crate::tls::explain(&e, &endpoint))),Err(e)=>Err(e.into())},
+        _=stop.cancelled()=>return Ok(()),
+        _=overflow.cancelled()=>bail!("Input queue overflow during initial WebSocket snapshot"),
     };
-    let client = match connected {
-        Ok(c) => Arc::new(c),
-        Err(e) => {
-            writer.abort();
-            return Err(e);
+    let client = Arc::new(connected?);
+    let mut learned = Learned::new(&config, remembers);
+    learned.check(&client);
+    let pacer = Arc::new(Pacer::new(config.general.grabber_rate_limit));
+    // The configuration download authenticates with the session's token, so
+    // the WebSocket comes first. Its initial snapshot waits in the input queue
+    // until the routes are known; nothing is processed without them.
+    let initial = tokio::select! {
+        r=refresh(&mut loader,&client,&pacer)=>Some(r.and_then(|c| c.context("Initial configuration unavailable"))),
+        _=stop.cancelled()=>None,
+        _=overflow.cancelled()=>Some(Err(anyhow::anyhow!("Input queue overflow while loading the configuration (increase queue_capacity)"))),
+        _=terminal.cancelled()=>Some(Err(anyhow::anyhow!("WebSocket client stopped while loading the configuration"))),
+    };
+    let initial = match initial {
+        Some(Ok(controls)) => controls,
+        other => {
+            stop_client(client).await;
+            return other.transpose().map(|_| ());
         }
     };
+    record_controls(&initial, &metrics, loader.version(), None, "startup");
+    let controls = Arc::new(ArcSwap::from_pointee(initial));
+    let engine = Engine::new(config.clone(), metrics.clone(), controls.load_full());
+    let mut writer = tokio::spawn(write_loop(
+        engine,
+        Writer::new(config.telegraf.clone(), metrics.clone()),
+        rx,
+        config.clone(),
+        metrics.clone(),
+    ));
     let producers = CancellationToken::new();
     let mut tasks = JoinSet::new();
-    let pacer = Arc::new(Pacer::new(config.general.grabber_rate_limit));
     if config.general.grabber {
         tasks.spawn(poll_loop(
             client.clone(),
@@ -237,6 +241,21 @@ async fn run_bridge(config: Config, metrics: Arc<Metrics>, stop: CancellationTok
             metrics.clone(),
             producers.clone(),
         ));
+    }
+    if learned.active {
+        // A reconnect may have met a renewed certificate: remember its key.
+        let mut reconnects = event_rx.clone();
+        let watched = client.clone();
+        let stopped = producers.clone();
+        tasks.spawn(async move {
+            loop {
+                tokio::select! {
+                    _=stopped.cancelled()=>return Ok(()),
+                    changed=reconnects.changed()=>if changed.is_err() {return Ok(())},
+                }
+                learned.check(&watched);
+            }
+        });
     }
     tasks.spawn(refresh_loop(
         loader,
@@ -285,11 +304,7 @@ async fn run_bridge(config: Config, metrics: Arc<Metrics>, stop: CancellationTok
     metrics.shutting_down.store(true, Ordering::Relaxed);
     producers.cancel();
     tasks.shutdown().await;
-    if let Ok(client) = Arc::try_unwrap(client)
-        && let Err(e) = client.stop().await
-    {
-        tracing::warn!(%e,"WebSocket shutdown failed");
-    }
+    stop_client(client).await;
     drop(tx);
     if !writer_finished {
         match timeout(
@@ -321,6 +336,111 @@ async fn run_bridge(config: Config, metrics: Arc<Metrics>, stop: CancellationTok
     result
 }
 
+fn connect_config(config: &Config, endpoint: &crate::tls::Endpoint) -> ConnectConfig {
+    let ms = &config.miniserver;
+    let mut ws = ConnectConfig::new(&endpoint.url, &ms.user, &ms.password);
+    ws.tls = endpoint.tls.clone();
+    ws.allow_plaintext = endpoint.plaintext;
+    // The Miniserver lists tokens by client UUID. Derive it without the
+    // version so an upgrade keeps the same identity; the token list still
+    // shows the running version through client_info.
+    ws.client_uuid = Some(loxwebsocket::auth::derive_client_uuid(
+        &ws.loxone_url,
+        &ws.username,
+        "loxInFlux",
+    ));
+    ws.client_info = format!("loxInFlux {}", env!("CARGO_PKG_VERSION"));
+    ws.max_reconnect_attempts = ms.max_reconnect_attempts;
+    ws.command_timeout_secs = ms.request_timeout;
+    ws
+}
+/// What the Loxone Cloud check learned about the Miniserver: its serial and
+/// the key of its last fully verified certificate. Written to the
+/// configuration file once known, so the next start enforces them; logged
+/// with what to enter by hand when the file cannot be written.
+struct Learned {
+    path: Option<std::path::PathBuf>,
+    active: bool,
+    serial: Option<String>,
+    key: Option<[u8; 32]>,
+}
+impl Learned {
+    fn new(config: &Config, remembers: bool) -> Self {
+        let ms = &config.miniserver;
+        Self {
+            path: config.source.clone(),
+            active: remembers,
+            serial: crate::tls::set(&ms.serial).and_then(crate::tls::parse_serial),
+            key: crate::tls::set(&ms.cert_sha256).and_then(crate::tls::parse_sha256),
+        }
+    }
+    fn check(&mut self, client: &Client) {
+        if !self.active {
+            return;
+        }
+        let serial = client.miniserver_serial().filter(|_| self.serial.is_none());
+        let key = client.miniserver_spki().filter(|k| self.key != Some(*k));
+        if serial.is_none() && key.is_none() {
+            return;
+        }
+        // Whatever happens below, do not try the same values again.
+        if serial.is_some() {
+            self.serial = serial.clone();
+        }
+        if key.is_some() {
+            self.key = key;
+        }
+        let key_hex = key.as_ref().map(crate::tls::hex);
+        let written = match &self.path {
+            Some(path) => {
+                crate::tls::remember(path, serial.as_deref(), key.as_ref()).map(|done| (path, done))
+            }
+            None => Err(anyhow::anyhow!(
+                "the configuration was not loaded from a file"
+            )),
+        };
+        match written {
+            Ok((path, done)) => {
+                if done.serial {
+                    tracing::warn!(
+                        serial = serial.as_deref().unwrap_or_default(),
+                        file = %path.display(),
+                        "Learned the Miniserver serial from its certificate and saved it as miniserver.serial; compare it with the serial on the device or in Loxone Config"
+                    );
+                }
+                if done.key {
+                    tracing::info!(
+                        cert_sha256 = key_hex.as_deref().unwrap_or_default(),
+                        file = %path.display(),
+                        "Saved the key of the Miniserver's verified certificate as miniserver.cert_sha256"
+                    );
+                }
+            }
+            Err(error) => {
+                let mut entries = Vec::new();
+                if let Some(serial) = &serial {
+                    entries.push(format!("serial = \"{serial}\""));
+                }
+                if let Some(key) = &key_hex {
+                    entries.push(format!("cert_sha256 = \"{key}\""));
+                }
+                tracing::error!(
+                    error = %format_args!("{error:#}"),
+                    "Could not save what the Miniserver's certificate showed; until it is in the file, every start learns it afresh. Mount the config directory writable (without :ro), or add to [miniserver]: {}",
+                    entries.join(", ")
+                );
+            }
+        }
+    }
+}
+/// Stops the session and revokes its token, once no task holds the client.
+async fn stop_client(client: Arc<Client>) {
+    if let Ok(client) = Arc::try_unwrap(client)
+        && let Err(e) = client.stop().await
+    {
+        tracing::warn!(%e,"WebSocket shutdown failed");
+    }
+}
 fn record_controls(
     c: &Controls,
     m: &Metrics,
@@ -388,8 +508,9 @@ async fn refresh_loop(
         }
     }
 }
-/// Asks over the encrypted WebSocket session, so periodic checks send no HTTP
-/// credentials. HTTP is used only when the version changed or is unknown.
+/// Asks over the encrypted WebSocket session; the configuration is downloaded
+/// (over HTTP(S) with a one-time token hash) only when the version changed or is
+/// unknown.
 async fn refresh(loader: &mut Loader, client: &Client, pacer: &Pacer) -> Result<Option<Controls>> {
     let version = checked_command(client, pacer, miniserver::VERSION_COMMAND)
         .await
@@ -397,11 +518,11 @@ async fn refresh(loader: &mut Loader, client: &Client, pacer: &Pacer) -> Result<
     let version = match version {
         Ok(version) => Some(version),
         Err(error) => {
-            tracing::warn!(error = %format_args!("{error:#}"), "WebSocket version check failed; reloading the configuration over HTTP");
+            tracing::warn!(error = %format_args!("{error:#}"), "WebSocket version check failed; reloading the configuration");
             None
         }
     };
-    loader.load_version(version).await
+    loader.load_version(client, version).await
 }
 
 async fn poll_loop(
@@ -594,7 +715,7 @@ impl CycleReport {
 
 async fn checked_command(client: &Client, pacer: &Pacer, command: &str) -> Result<Bytes> {
     pacer.wait().await;
-    // Upstream 0.3.2 resolves a mismatched LL.control to the oldest waiter
+    // Upstream (0.6.1 too) resolves a mismatched LL.control to the oldest waiter
     // anyway. Never attach that value to the requested sensor. Its public API
     // exposes only a global mismatch counter, so overlapping requests are
     // conservatively failed too; the next clean polling cycle recovers them.
@@ -740,7 +861,7 @@ mod tests {
         h.on_raw_payload(2, &[]);
         let timestamp = h.timestamp;
         let received = h.received;
-        // The 0.3.2 client invokes on_raw_payload even before Connected.
+        // The client invokes on_raw_payload even before Connected.
         for i in 0..2 {
             h.on_value(&LoxoneUuid::default(), i as f64);
             let Input::Number {

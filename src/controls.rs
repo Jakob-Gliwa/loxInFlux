@@ -65,7 +65,7 @@ fn attrs<'a>(
     // Real Loxone exports contain duplicate attributes: keep the first like
     // the legacy parser. Normalize XML attribute whitespace before unescaping.
     for a in e.attributes().with_checks(false).flatten() {
-        let Some(&key) = wanted.iter().find(|key| key.as_bytes() == a.key.as_ref()) else {
+        let Some(&key) = wanted.iter().find(|key| **key == a.key.as_ref()) else {
             continue;
         };
         let std::collections::hash_map::Entry::Vacant(slot) = out.entry(key) else {
@@ -76,18 +76,18 @@ fn attrs<'a>(
         // Reborrow through checked offsets into the source XML: attributes()
         // ties its borrow to the temporary event, while the source outlives all
         // RawControls. Owned/non-source event buffers safely fall back to a copy.
-        let bytes = a.value.as_ref();
-        let raw = bytes
+        let value: &str = a.value.as_ref();
+        let raw = value
             .as_ptr()
             .addr()
             .checked_sub(xml.as_ptr().addr())
             .and_then(|start| {
                 start
-                    .checked_add(bytes.len())
+                    .checked_add(value.len())
                     .and_then(|end| xml.get(start..end))
             })
             .map(Cow::Borrowed)
-            .unwrap_or_else(|| Cow::Owned(String::from_utf8_lossy(bytes).into_owned()));
+            .unwrap_or_else(|| Cow::Owned(value.to_owned()));
         let raw = if raw.contains(['\r', '\n', '\t']) {
             std::borrow::Cow::Owned(raw.replace("\r\n", " ").replace(['\r', '\n', '\t'], " "))
         } else {
@@ -138,7 +138,7 @@ pub fn parse(xml: &[u8], config: &Config) -> Result<Controls> {
     reader.config_mut().allow_unmatched_ends = true;
     reader.config_mut().check_comments = false;
     let mut records = Vec::<RawControl>::new();
-    let mut stack = Vec::<(Vec<u8>, Option<usize>)>::with_capacity(32);
+    let mut stack = Vec::<(String, Option<usize>)>::with_capacity(32);
     let mut saw_root = false;
     loop {
         let event = reader.read_event();
@@ -149,7 +149,7 @@ pub fn parse(xml: &[u8], config: &Config) -> Result<Controls> {
                 let name = e.name();
                 let parent = stack.last().and_then(|(_, idx)| *idx);
                 let mut current = None;
-                if name.as_ref() == b"C" {
+                if name.as_ref() == "C" {
                     let a = attrs(
                         &e,
                         &xml,
@@ -164,16 +164,16 @@ pub fn parse(xml: &[u8], config: &Config) -> Result<Controls> {
                     }
                 } else if let Some(idx) = parent {
                     match name.as_ref() {
-                        b"IoData" if !records[idx].seen_io => {
+                        "IoData" if !records[idx].seen_io => {
                             records[idx].seen_io = true;
                             records[idx].io = attrs(&e, &xml, &["Cr", "Pr", "Visu", "VisuPwd"]);
                         }
-                        b"Display" if !records[idx].seen_display => {
+                        "Display" if !records[idx].seen_display => {
                             records[idx].seen_display = true;
                             records[idx].unit =
                                 strip_markup(get(&attrs(&e, &xml, &["Unit"]), "Unit"));
                         }
-                        b"Co" => {
+                        "Co" => {
                             let a = attrs(&e, &xml, &["U", "K"]);
                             records[idx]
                                 .children
@@ -183,13 +183,13 @@ pub fn parse(xml: &[u8], config: &Config) -> Result<Controls> {
                     }
                 }
                 if !empty {
-                    stack.push((name.as_ref().to_vec(), current));
+                    stack.push((name.as_ref().to_owned(), current));
                 }
             }
             Ok(Event::End(e)) => {
                 if let Some(at) = stack
                     .iter()
-                    .rposition(|(n, _)| n.as_slice() == e.name().as_ref())
+                    .rposition(|(n, _)| n.as_str() == e.name().as_ref())
                 {
                     stack.truncate(at);
                 }
@@ -420,6 +420,21 @@ mod tests {
         for (id, route) in plain.websocket {
             assert_eq!(route.prefix, bom.websocket[&id].prefix);
         }
+    }
+    #[test]
+    fn invalid_utf8_in_one_attribute_keeps_all_controls() {
+        let raw = xml("false", "Sensor");
+        let plain = parse(raw.as_bytes(), &Config::default()).unwrap();
+        let mut broken = raw
+            .replace("Title=\"Temp\"", "Title=\"Te\u{1}mp\"")
+            .into_bytes();
+        let at = broken.iter().position(|&b| b == 1).unwrap();
+        broken[at] = 0xFF;
+        let lossy = parse(&broken, &Config::default()).unwrap();
+        assert_eq!(plain.websocket.len(), lossy.websocket.len());
+        assert_eq!(plain.grabber.len(), lossy.grabber.len());
+        let id = LoxoneUuid::parse(S).unwrap();
+        assert!(lossy.websocket[&id].prefix.contains('\u{fffd}'));
     }
     #[test]
     fn filters_also_apply_to_dynamic_websocket_routes_and_children() {

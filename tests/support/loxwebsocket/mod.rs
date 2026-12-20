@@ -55,6 +55,16 @@ pub const TEST_USER: &str = "admin";
 pub const TEST_PASSWORD: &str = "hunter2";
 pub const TEST_VISU_PASSWORD: &str = "1234";
 
+/// `Authorization` header value for HTTP Basic Auth, as the client sends it.
+pub fn basic_auth_header(user: &str, password: &str) -> String {
+    use base64::Engine as _;
+    let raw = format!("{user}:{password}");
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(raw)
+    )
+}
+
 /// `validUntil` far enough out that the client always considers the token
 /// reusable (seconds since 2009-01-01, i.e. some time in 2049).
 pub const FAR_FUTURE_VALID_UNTIL: i64 = 40 * 365 * 24 * 3600;
@@ -161,6 +171,9 @@ pub struct FakeConfig {
     /// `enablebinstatusupdate`, which some firmwares do: enabling updates is
     /// what starts the push, and the acknowledgement can lose the race.
     pub tables_before_enable_ack: bool,
+    /// Answer a `killtoken` for the session's own token the way a Gen2
+    /// Miniserver does: close the socket (1000) and send no LL answer.
+    pub close_on_killtoken: bool,
 }
 
 impl Default for FakeConfig {
@@ -184,6 +197,7 @@ impl Default for FakeConfig {
             keyexchange_refusal: None,
             bare_enable_updates_reply: false,
             tables_before_enable_ack: false,
+            close_on_killtoken: false,
         }
     }
 }
@@ -206,6 +220,8 @@ pub struct CommandRecord {
     pub cmd: String,
     /// LL status code the fake answered with.
     pub code: String,
+    /// Sent as `jdev/sys/fenc/`, so the answer went back encrypted too.
+    pub full: bool,
 }
 
 /// The salt prefix a command was sent under.
@@ -328,7 +344,7 @@ impl SessionHandle {
     pub fn send_estimated_then_message(&self, msg_type: u8, announced: u32, payload: &[u8]) {
         self.send(Ctrl::Write {
             blobs: vec![
-                ws::frame(ws::OP_BINARY, &lox_header(msg_type, 0x01, announced)),
+                ws::frame(ws::OP_BINARY, &lox_header(msg_type, 0x80, announced)),
                 ws::frame(
                     ws::OP_BINARY,
                     &lox_header(msg_type, 0, payload.len() as u32),
@@ -426,6 +442,9 @@ pub struct FakeState {
     token_refusal: AtomicU16,
     /// LL code `authwithtoken` alone refuses with, or 0 to accept.
     authwithtoken_refusal: AtomicU16,
+    /// LL code and reason `getjwt` refuses a login with. A reason also
+    /// refuses `authwithtoken`, as `pwdChangeRequired` does on real firmware.
+    login_refusal: Mutex<Option<(u16, Option<String>)>>,
     /// LL code `refreshjwt` refuses with, or 0 to accept.
     refreshjwt_refusal: AtomicU16,
     /// LL code `checktoken` alone refuses with, or 0 to accept.
@@ -435,6 +454,31 @@ pub struct FakeState {
     pub(crate) poll_payloads: Mutex<std::collections::HashMap<String, Vec<u8>>>,
     answer_keepalive: AtomicBool,
     tokens_issued: AtomicU64,
+    /// One-time keys handed out by `GET /jdev/sys/getkey`; each accepts one
+    /// `autht` hash and is gone after.
+    http_keys: Mutex<Vec<String>>,
+    /// `(file name, bytes)` served under `dev/fslist/prog/` and
+    /// `dev/fsget/prog/{name}`.
+    prog_file: Mutex<Option<(String, Vec<u8>)>>,
+    /// Body served for `dev/fslist/prog/` instead of the generated listing.
+    listing_override: Mutex<Option<Vec<u8>>>,
+    /// Prefix of the next command whose answer is held back and sent just
+    /// before the answer to the command after it: a late answer.
+    hold_answer: Mutex<Option<String>>,
+    /// Prefix of the next command that gets no answer at all.
+    drop_answer: Mutex<Option<String>>,
+}
+
+fn take_matching(slot: &Mutex<Option<String>>, cmd: &str) -> bool {
+    let mut slot = slot.lock().unwrap();
+    if slot
+        .as_deref()
+        .is_some_and(|prefix| cmd.starts_with(prefix))
+    {
+        *slot = None;
+        return true;
+    }
+    false
 }
 
 impl FakeState {
@@ -452,6 +496,7 @@ impl FakeState {
             killed_tokens: Mutex::new(Vec::new()),
             token_refusal: reject,
             authwithtoken_refusal: AtomicU16::new(0),
+            login_refusal: Mutex::new(None),
             refreshjwt_refusal: AtomicU16::new(0),
             checktoken_refusal: AtomicU16::new(0),
             poll_refusal: AtomicU16::new(0),
@@ -459,7 +504,54 @@ impl FakeState {
             poll_payloads: Mutex::new(std::collections::HashMap::new()),
             answer_keepalive: keepalive,
             tokens_issued: AtomicU64::new(0),
+            http_keys: Mutex::new(Vec::new()),
+            prog_file: Mutex::new(None),
+            listing_override: Mutex::new(None),
+            hold_answer: Mutex::new(None),
+            drop_answer: Mutex::new(None),
         })
+    }
+
+    /// Answer `dev/fslist/prog/` with exactly `body` (still HTTP 200).
+    pub fn override_listing(&self, body: &[u8]) {
+        *self.listing_override.lock().expect("listing lock") = Some(body.to_vec());
+    }
+
+    pub(crate) fn listing_override(&self) -> Option<Vec<u8>> {
+        self.listing_override.lock().expect("listing lock").clone()
+    }
+
+    /// Serve `bytes` as the newest configuration file `name` in `prog/`.
+    pub fn serve_prog_file(&self, name: &str, bytes: Vec<u8>) {
+        *self.prog_file.lock().expect("prog lock") = Some((name.to_string(), bytes));
+    }
+
+    pub(crate) fn prog_file(&self) -> Option<(String, Vec<u8>)> {
+        self.prog_file.lock().expect("prog lock").clone()
+    }
+
+    pub(crate) fn issue_http_key(&self, key_hex: String) {
+        self.http_keys.lock().expect("key lock").push(key_hex);
+    }
+
+    /// Accept `hash` if it is the token hashed with an unused key, and burn
+    /// that key — the way a Miniserver refuses a replayed `autht`.
+    pub(crate) fn consume_autht(&self, hash: &str, hash_with: impl Fn(&str) -> String) -> bool {
+        let mut keys = self.http_keys.lock().expect("key lock");
+        match keys
+            .iter()
+            .position(|key| hash_with(key).eq_ignore_ascii_case(hash))
+        {
+            Some(at) => {
+                keys.remove(at);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn issued_token(&self) -> Option<String> {
+        self.token.lock().expect("token lock").clone()
     }
 
     pub(crate) fn push(&self, entry: Entry) {
@@ -564,6 +656,27 @@ impl FakeState {
         self.checktoken_refusal.store(code, Ordering::Relaxed);
     }
 
+    /// Hold back the answer to the next command starting with `prefix` until
+    /// the next command arrives, then send both answers in order.
+    pub fn hold_answer_to(&self, prefix: &str) {
+        *self.hold_answer.lock().unwrap() = Some(prefix.to_string());
+    }
+
+    /// Never answer the next command starting with `prefix`.
+    pub fn drop_answer_to(&self, prefix: &str) {
+        *self.drop_answer.lock().unwrap() = Some(prefix.to_string());
+    }
+
+    /// Whether `cmd` is the one to hold back; true once.
+    pub(crate) fn take_hold(&self, cmd: &str) -> bool {
+        take_matching(&self.hold_answer, cmd)
+    }
+
+    /// Whether `cmd` is the one to leave unanswered; true once.
+    pub(crate) fn take_drop(&self, cmd: &str) -> bool {
+        take_matching(&self.drop_answer, cmd)
+    }
+
     pub fn set_answer_keepalive(&self, answer: bool) {
         self.answer_keepalive.store(answer, Ordering::Relaxed);
     }
@@ -573,6 +686,17 @@ impl FakeState {
             0 => None,
             code => Some(code.to_string()),
         }
+    }
+
+    /// Refuse logins: `getjwt` answers `code`, and with a `reason` token
+    /// logins are refused with 401 and that reason too. `None` accepts again.
+    pub fn set_login_refusal(&self, refusal: Option<(u16, Option<&str>)>) {
+        *self.login_refusal.lock().unwrap() =
+            refusal.map(|(code, reason)| (code, reason.map(str::to_string)));
+    }
+
+    pub(crate) fn login_refusal(&self) -> Option<(u16, Option<String>)> {
+        self.login_refusal.lock().unwrap().clone()
     }
 
     pub(crate) fn authwithtoken_refusal(&self) -> Option<String> {
@@ -754,12 +878,31 @@ impl Drop for FakeMiniserver {
 /// Keepalive is effectively disabled; the liveness tests turn it back on.
 pub fn test_config(fake: &FakeMiniserver) -> ConnectConfig {
     let mut cfg = ConnectConfig::new(fake.url(), TEST_USER, TEST_PASSWORD);
+    // The fake speaks no TLS.
+    cfg.allow_plaintext = true;
     cfg.connect_delay_secs = 0;
     cfg.long_backoff_secs = 2;
     cfg.command_timeout_secs = 5;
     cfg.read_idle_timeout_secs = 30;
     cfg.keepalive_secs = 3600;
     cfg
+}
+
+/// Bridge-test extension: `xml` as a bare LoxCC container (16-byte header,
+/// LZ4 block), the format a firmware 17 Miniserver keeps in `/prog`.
+pub fn loxcc(xml: &[u8]) -> Vec<u8> {
+    let body = lz4_flex::block::compress(xml);
+    let mut out = Vec::with_capacity(16 + body.len());
+    for n in [
+        0xaabb_cceeu32,
+        body.len() as u32,
+        xml.len() as u32,
+        crc32fast::hash(xml),
+    ] {
+        out.extend(n.to_le_bytes());
+    }
+    out.extend(body);
+    out
 }
 
 /// 8-byte Loxone message header (`WsBinHdr`).

@@ -12,7 +12,10 @@ level = "INFO" # TRACE, DEBUG, INFO, WARNING, ERROR, CRITICAL - Optional - if no
 
 [miniserver]
 host = "192.168.1.100" # IP address of the miniserver, e.g. 192.168.0.100 - no prefix or port
-port = 80 
+port = 443 # Used by the explicit modes; tls = "auto" always connects on 443. A Miniserver without TLS (Generation 1): port = 80 with tls = "off"
+tls = "loxonecloud" # loxonecloud | loxonecloud-offline | webpki | pinned | off | auto - see README "Miniserver TLS"
+serial = "" # Miniserver serial number; learned on the first connection, written here, then enforced
+cert_sha256 = "" # Written by loxInFlux (key of the last verified certificate). Your own value only with tls = "pinned"
 user = "user"
 password = "password"
 visu_password = "visupassword" # Optional: Set if you have visualization password secured controls 
@@ -37,6 +40,8 @@ username = "mqttuser"  # Optional
 password = "mqttuserpassword"  # Optional
 topic = "loxone/metrics" # Topic to send metrics to
 client_id = "loxinflux" # Client ID for telegraf instance
+# tls = true # Optional: encrypt the broker connection (usually port 8883)
+# ca_file = "ca.pem" # Optional: trust only this PEM CA (relative to the config directory), e.g. for a self-signed broker
 
 [filters]
 # List of control types to be ignored during processing

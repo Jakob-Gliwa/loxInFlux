@@ -10,9 +10,8 @@ use super::{
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use hmac::{Hmac, KeyInit, Mac};
-use rand::RngCore;
 use rsa::pkcs8::DecodePrivateKey;
-use rsa::{Pkcs1v15Encrypt, RsaPrivateKey, RsaPublicKey};
+use rsa::{Pkcs1v15Encrypt, PrivateKey, PublicKey};
 use sha1::Sha1;
 use sha2::Sha256;
 use std::io;
@@ -26,14 +25,14 @@ use tokio::sync::mpsc;
 const WS_PATH: &str = "/ws/rfc6455";
 
 /// Parsed once per test binary; PKCS#8 parsing is cheap, key generation is not.
-static PRIVATE_KEY: LazyLock<RsaPrivateKey> = LazyLock::new(|| {
-    RsaPrivateKey::from_pkcs8_pem(super::TEST_RSA_PRIVATE_KEY_PEM).expect("parse test RSA key")
+static PRIVATE_KEY: LazyLock<PrivateKey> = LazyLock::new(|| {
+    PrivateKey::from_pkcs8_pem(super::TEST_RSA_PRIVATE_KEY_PEM).expect("parse test RSA key")
 });
 
 /// Correct multi-line SPKI PEM of [`PRIVATE_KEY`].
 static PUBLIC_KEY_PEM: LazyLock<String> = LazyLock::new(|| {
     use rsa::pkcs8::EncodePublicKey;
-    RsaPublicKey::from(&*PRIVATE_KEY)
+    PublicKey::from(&*PRIVATE_KEY)
         .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
         .expect("encode test SPKI")
 });
@@ -79,20 +78,32 @@ pub(crate) async fn handle_connection(mut stream: TcpStream, state: Arc<FakeStat
         return;
     }
 
-    let path = target.trim_start_matches('/').to_string();
+    let target = target.trim_start_matches('/');
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let path = path.to_string();
     state.push(Entry::HttpGet { path: path.clone() });
+    let token_ok = token_authorized(&state, query);
+    // Bridge-test files: served for the session token only, never for Basic
+    // Auth, so a password on the HTTP path fails the test.
     if let Some(body) = state.cfg.files.get(&path) {
-        let head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        let _ = stream.write_all(head.as_bytes()).await;
-        let _ = stream.write_all(body).await;
-        let _ = stream.shutdown().await;
+        let (status, body) = if token_ok {
+            (200, body.as_slice())
+        } else {
+            (401, &[][..])
+        };
+        let _ = write_http_with(&mut stream, status, "", body).await;
         return;
     }
-    let (status, body) = http_response(&state.cfg, &path);
-    let _ = write_http(&mut stream, status, &body).await;
+    let authorized = header_value(&head, "authorization")
+        == Some(super::basic_auth_header(super::TEST_USER, super::TEST_PASSWORD).as_str());
+    let has_auth = header_value(&head, "authorization").is_some();
+    let (status, body) = http_response(&state, &path, authorized || token_ok, has_auth);
+    let extra = if status == 302 {
+        "Location: http://elsewhere.example/target\r\n"
+    } else {
+        ""
+    };
+    let _ = write_http_with(&mut stream, status, extra, body.as_slice()).await;
     let _ = stream.shutdown().await;
 }
 
@@ -136,27 +147,129 @@ fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 }
 
 async fn write_http(stream: &mut TcpStream, status: u16, body: &str) -> io::Result<()> {
+    write_http_with(stream, status, "", body.as_bytes()).await
+}
+
+/// `extra` is zero or more complete header lines, each ending in `\r\n`.
+async fn write_http_with(
+    stream: &mut TcpStream,
+    status: u16,
+    extra: &str,
+    body: &[u8],
+) -> io::Result<()> {
     let reason = match status {
         200 => "OK",
+        302 => "Found",
         400 => "Bad Request",
+        401 => "Unauthorized",
         _ => "Not Found",
     };
     let head = format!(
         "HTTP/1.1 {status} {reason}\r\n\
          Content-Type: application/json\r\n\
          Content-Length: {}\r\n\
+         {extra}\
          Connection: close\r\n\
          \r\n",
         body.len()
     );
     stream.write_all(head.as_bytes()).await?;
-    stream.write_all(body.as_bytes()).await?;
+    stream.write_all(body).await?;
     stream.flush().await
 }
 
-fn http_response(cfg: &FakeConfig, path: &str) -> (u16, String) {
+/// Body of the fake `data/LoxAPP3.json`, served only with valid Basic Auth.
+pub const STRUCTURE_FILE_BODY: &str = r#"{"msInfo":{"serialNr":"504F94A0B1C2"},"controls":{}}"#;
+
+/// What the fake answers to `jdev/sps/LoxAPPversion3`.
+pub const STRUCTURE_VERSION: &str = "2026-12-05 12:22:55";
+
+/// Size of `test/big`, the oversized answer for size-cap tests.
+pub const BIG_BODY_BYTES: usize = 64 * 1024;
+
+/// `?autht={hash}&user={user}` that the fake accepts: the issued token hashed
+/// with a one-time key from `GET /jdev/sys/getkey`, for [`super::TEST_USER`].
+fn token_authorized(state: &FakeState, query: &str) -> bool {
+    let param = |name: &str| {
+        query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='))
+    };
+    let (Some(hash), Some(user)) = (param("autht"), param("user")) else {
+        return false;
+    };
+    let Some(token) = state.issued_token() else {
+        return false;
+    };
+    user == super::TEST_USER
+        && state.consume_autht(hash, |key_hex| {
+            let key = hex::decode(key_hex).expect("fake key is hex");
+            hmac_hex(state.cfg.hash_alg, &key, token.as_bytes())
+        })
+}
+
+fn http_response(
+    state: &FakeState,
+    path: &str,
+    authorized: bool,
+    has_auth: bool,
+) -> (u16, Vec<u8>) {
+    // The one binary route: the configuration file under `dev/fsget/prog/`.
+    if path == "dev/fslist/prog/"
+        && authorized
+        && let Some(body) = state.listing_override()
+    {
+        return (200, body);
+    }
+    if let Some(name) = path.strip_prefix("dev/fsget/prog/") {
+        return match state.prog_file() {
+            Some((served, bytes)) if served == name && authorized => (200, bytes),
+            Some((served, _)) if served == name => (401, Vec::new()),
+            _ => (404, Vec::new()),
+        };
+    }
+    let (status, body) = http_text_response(state, path, authorized, has_auth);
+    (status, body.into_bytes())
+}
+
+fn http_text_response(
+    state: &FakeState,
+    path: &str,
+    authorized: bool,
+    has_auth: bool,
+) -> (u16, String) {
+    let cfg = &state.cfg;
     match path {
-        "jdev/sys/getPublicKey" => (200, public_key_body(cfg)),
+        "jdev/sys/getkey" => {
+            let key = random_hex(20);
+            state.issue_http_key(key.clone());
+            (
+                200,
+                format!(r#"{{"LL":{{"control":"dev/sys/getkey","value":"{key}","Code":"200"}}}}"#),
+            )
+        }
+        "dev/fslist/prog/" if authorized => {
+            let listing = match state.prog_file() {
+                // An older deployment sits next to the served one, as on a real
+                // Miniserver; the fake serves only the newest, so fetching the
+                // wrong one shows up as a 404.
+                Some((name, bytes)) => format!(
+                    "d      0 Dec 05 12:22 .\r\n- 405797 Oct 26 21:38 sps_0248_20241026213840.zip\r\n- {} Nov 22 21:26 {name}\r\n-      2 Dec 05 12:22 Music.json\r\n",
+                    bytes.len()
+                ),
+                None => "d      0 Dec 05 12:22 .\r\n".to_string(),
+            };
+            (200, listing)
+        }
+        "dev/fslist/prog/" => (401, String::new()),
+        "data/LoxAPP3.json" if authorized => (200, STRUCTURE_FILE_BODY.to_string()),
+        "data/LoxAPP3.json" => (401, String::new()),
+        "test/redirect" => (302, String::new()),
+        "test/big" => (200, "x".repeat(BIG_BODY_BYTES)),
+        // Real Miniservers accept credentials here too; the fake refuses them
+        // so that sending the password before the token login fails loudly.
+        "jdev/sys/getPublicKey" if !has_auth => (200, public_key_body(cfg)),
+        "jdev/sys/getPublicKey" => (400, "credentials must not be sent".to_string()),
         "jdev/cfg/apiKey" if cfg.serve_api_key => (200, api_body(cfg, "dev/cfg/apiKey")),
         "jdev/cfg/api" if cfg.serve_api => (200, api_body(cfg, "dev/cfg/api")),
         _ => (404, r#"{"LL":{"Code":"404"}}"#.to_string()),
@@ -265,6 +378,10 @@ struct Session {
     /// Key + salt returned by `jdev/sys/getvisusalt`.
     visu_key_hex: String,
     visu_salt: String,
+    /// End the session once the frames `on_text` returned are written.
+    close_after_write: bool,
+    /// An answer held back by [`FakeState::hold_answer_to`].
+    held: Option<Vec<Vec<u8>>>,
 }
 
 async fn run_session(mut stream: TcpStream, state: Arc<FakeState>, leftover: Vec<u8>) {
@@ -282,6 +399,8 @@ async fn run_session(mut stream: TcpStream, state: Arc<FakeState>, leftover: Vec
         user_salt: random_hex(8),
         visu_key_hex: random_hex(32),
         visu_salt: random_hex(8),
+        close_after_write: false,
+        held: None,
     };
 
     let mut buf = leftover;
@@ -322,6 +441,7 @@ async fn run_session(mut stream: TcpStream, state: Arc<FakeState>, leftover: Vec
                     if ws::write_blobs(&mut stream, &blobs, Duration::ZERO)
                         .await
                         .is_err()
+                        || session.close_after_write
                     {
                         break;
                     }
@@ -372,7 +492,47 @@ impl Session {
             return self.on_key_exchange(wire, encoded);
         }
 
-        let (salted, control) = match wire.strip_prefix("jdev/sys/enc/") {
+        // Files are requested in plaintext and answered with the raw file,
+        // announced the way a Gen2 Miniserver does it: an estimated header
+        // (info 0x80), then the exact one, then the payload as a type-1 message.
+        if wire.starts_with("data/") {
+            self.state.push(Entry::Command(CommandRecord {
+                session: self.index,
+                label: wire.to_string(),
+                salted: wire.to_string(),
+                cmd: wire.to_string(),
+                code: "200".into(),
+                full: false,
+            }));
+            if wire == "data/LoxAPP3.json" {
+                // Bridge tests may configure their own structure file.
+                let body = match self.state.cfg.files.get(wire) {
+                    Some(file) => file.as_slice(),
+                    None => STRUCTURE_FILE_BODY.as_bytes(),
+                };
+                let file = loxwebsocket::MessageType::BinaryFile as u8;
+                return vec![
+                    ws::frame(
+                        ws::OP_BINARY,
+                        &lox_header(file, 0x80, body.len() as u32 + 1042),
+                    ),
+                    ws::frame(ws::OP_BINARY, &lox_header(file, 0, body.len() as u32)),
+                    ws::frame(ws::OP_BINARY, body),
+                ];
+            }
+            if wire == "data/refused.json" {
+                // A refusal without a JSON `control`: only its LL code tells.
+                return text_message(br#"<?xml version="1.0"?><LL Code="403" value="denied"/>"#);
+            }
+            return ll_message(wire, "\"File not found!\"", "404");
+        }
+
+        // `fenc` is `enc` whose answer comes back AES-encrypted as well.
+        let full = wire.starts_with("jdev/sys/fenc/");
+        let blob = wire
+            .strip_prefix("jdev/sys/enc/")
+            .or_else(|| wire.strip_prefix("jdev/sys/fenc/"));
+        let (salted, control) = match blob {
             Some(blob) => match self.decrypt_command(blob) {
                 Some(plain) => (plain, wire.to_string()),
                 None => {
@@ -391,8 +551,27 @@ impl Session {
             salted: salted.trim_end_matches('\0').to_string(),
             cmd: cmd.clone(),
             code: code.clone(),
+            full,
         }));
 
+        let login = cmd.starts_with("jdev/sys/getjwt/") || cmd.starts_with("authwithtoken/");
+        if login
+            && code != "200"
+            && let Some((_, Some(reason))) = self.state.login_refusal()
+        {
+            let body = format!(
+                r#"{{"LL":{{"control":"{}","value":"","Code":"401","reason":"{reason}"}}}}"#,
+                cmd_label(&cmd)
+            );
+            return self.reply(full, body);
+        }
+        if cmd.starts_with("jdev/sys/killtoken/")
+            && code == "200"
+            && self.state.cfg.close_on_killtoken
+        {
+            self.close_after_write = true;
+            return vec![ws::close_frame(1000)];
+        }
         if cmd == "jdev/sps/enablebinstatusupdate" && self.state.cfg.bare_enable_updates_reply {
             // Some firmwares answer with the bare update counter instead of an
             // LL envelope; the client has to accept that too.
@@ -416,7 +595,34 @@ impl Session {
         {
             return ll_message("jdev/sps/io/unrelated-control/all", "999.25", "200");
         }
-        ll_message(&control, &value, &code)
+        let frames = self.reply(full, ll_body(&control, &value, &code));
+        if self.state.take_drop(&cmd) {
+            return Vec::new();
+        }
+        if self.state.take_hold(&cmd) {
+            self.held = Some(frames);
+            return Vec::new();
+        }
+        match self.held.take() {
+            Some(mut late) => {
+                late.extend(frames);
+                late
+            }
+            None => frames,
+        }
+    }
+
+    /// A text answer, AES-encrypted and Base64-encoded when the command came
+    /// as `fenc`, the way the Miniserver does it.
+    fn reply(&self, full: bool, body: String) -> Vec<Vec<u8>> {
+        if !full {
+            return text_message(body.as_bytes());
+        }
+        let (key, iv) = self.aes.expect("fenc needs a session key");
+        text_message(
+            B64.encode(aes_cbc_encrypt(&key, &iv, body.as_bytes()))
+                .as_bytes(),
+        )
     }
 
     fn on_key_exchange(&mut self, wire: &str, encoded: &str) -> Vec<Vec<u8>> {
@@ -490,6 +696,12 @@ impl Session {
             );
         }
         if let Some(rest) = cmd.strip_prefix("jdev/sys/getjwt/") {
+            if let Some((code, _)) = self.state.login_refusal() {
+                return (
+                    r#"{"otp":{"mail":"sent","length":6}}"#.into(),
+                    code.to_string(),
+                );
+            }
             let parts: Vec<&str> = rest.split('/').collect();
             if parts.len() < 5 {
                 return (json_string(""), "400".into());
@@ -512,6 +724,9 @@ impl Session {
             // window between the two commands.
             if let Some(code) = self.state.authwithtoken_refusal() {
                 return (json_string(""), code);
+            }
+            if let Some((_, Some(_))) = self.state.login_refusal() {
+                return (json_string(""), "401".into());
             }
             return match self.check_token_hash(rest) {
                 Ok(()) => (
@@ -605,6 +820,9 @@ impl Session {
             }
             return (json_string(cmd), "200".into());
         }
+        if cmd == "jdev/sps/LoxAPPversion3" {
+            return (json_string(STRUCTURE_VERSION), "200".into());
+        }
         if cmd == "jdev/sps/enablebinstatusupdate" {
             return (json_string("1"), "200".into());
         }
@@ -685,9 +903,11 @@ impl Session {
 
 /// Loxone message with a JSON LL envelope: header frame plus text frame.
 fn ll_message(control: &str, value_json: &str, code: &str) -> Vec<Vec<u8>> {
-    let body =
-        format!(r#"{{"LL":{{"control":"{control}","value":{value_json},"Code":"{code}"}}}}"#);
-    text_message(body.as_bytes())
+    text_message(ll_body(control, value_json, code).as_bytes())
+}
+
+fn ll_body(control: &str, value_json: &str, code: &str) -> String {
+    format!(r#"{{"LL":{{"control":"{control}","value":{value_json},"Code":"{code}"}}}}"#)
 }
 
 /// Type-2 event table: the 8-byte header frame, then the records.
@@ -734,9 +954,20 @@ fn cmd_label(cmd: &str) -> String {
     cmd.split('/').take(segments).collect::<Vec<_>>().join("/")
 }
 
+/// Per-session test salts and keys. They only have to differ between sessions
+/// and runs, not resist an attacker: std's randomly seeded SipHash is enough,
+/// so the fake needs no RNG crate.
 fn random_hex(bytes: usize) -> String {
-    let mut raw = vec![0u8; bytes];
-    rand::thread_rng().fill_bytes(&mut raw);
+    use std::hash::{BuildHasher, RandomState};
+    use std::sync::atomic::AtomicU64;
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let state = RandomState::new();
+    let mut raw = Vec::with_capacity(bytes + 8);
+    while raw.len() < bytes {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        raw.extend_from_slice(&state.hash_one(n).to_le_bytes());
+    }
+    raw.truncate(bytes);
     hex::encode(raw)
 }
 
@@ -778,6 +1009,21 @@ fn aes_cbc_decrypt(key: &[u8; 32], iv: &[u8; 16], ciphertext: &[u8]) -> Option<V
         buf.pop();
     }
     Some(buf)
+}
+
+/// The other direction, for `fenc` answers: zero-padded to the block size.
+fn aes_cbc_encrypt(key: &[u8; 32], iv: &[u8; 16], plain: &[u8]) -> Vec<u8> {
+    use aes::cipher::KeyIvInit;
+    use aes::cipher::block::BlockModeEncrypt;
+    use aes::cipher::block_padding::NoPadding;
+
+    let mut buf = plain.to_vec();
+    buf.resize(plain.len().next_multiple_of(16), 0);
+    let len = buf.len();
+    cbc::Encryptor::<aes::Aes256>::new(key.into(), iv.into())
+        .encrypt_padded::<NoPadding>(&mut buf, len)
+        .expect("block-aligned");
+    buf
 }
 
 fn digest_upper_hex(alg: HashAlgName, data: &[u8]) -> String {

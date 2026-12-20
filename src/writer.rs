@@ -115,6 +115,11 @@ impl Writer {
                 if let Some(user) = cfg.username.as_ref().filter(|user| !user.is_empty()) {
                     options.set_credentials(user, cfg.password.as_deref().unwrap_or(""));
                 }
+                if cfg.tls {
+                    options.set_transport(rumqttc::Transport::tls_with_config(
+                        rumqttc::TlsConfiguration::Rustls(mqtt_tls(cfg)?),
+                    ));
+                }
                 let (client, mut eventloop) = AsyncClient::new(options, 32);
                 // Establish the initial session synchronously; a queue accepting
                 // publishes is not proof of a healthy broker connection.
@@ -404,11 +409,51 @@ async fn send(
     Ok(())
 }
 
+/// rustls client configuration for MQTT over TLS. Uses ring explicitly (no
+/// process-wide provider, no aws-lc-rs). Without `ca_file` the broker must
+/// present a certificate from the public Mozilla roots; with it, only that CA
+/// is trusted. Hostname or IP must match the certificate.
+fn mqtt_tls(cfg: &crate::config::Mqtt) -> Result<std::sync::Arc<rustls::ClientConfig>> {
+    use rustls::pki_types::{CertificateDer, pem::PemObject};
+    let roots = match &cfg.ca_file {
+        None => rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        },
+        Some(path) => {
+            let pem = std::fs::read(path)
+                .with_context(|| format!("Reading telegraf.mqtt.ca_file {}", path.display()))?;
+            let mut roots = rustls::RootCertStore::empty();
+            for cert in CertificateDer::pem_slice_iter(&pem) {
+                roots
+                    .add(cert.with_context(|| format!("Invalid PEM in {}", path.display()))?)
+                    .with_context(|| format!("Invalid CA certificate in {}", path.display()))?;
+            }
+            anyhow::ensure!(
+                !roots.is_empty(),
+                "telegraf.mqtt.ca_file {} contains no certificate",
+                path.display()
+            );
+            roots
+        }
+    };
+    // rustls deprecates ring's provider only for lacking post-quantum key
+    // exchange; aws-lc-rs was ruled out deliberately and loxwebsocket uses the
+    // same provider. There is no non-deprecated ring constructor.
+    #[allow(deprecated)]
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    Ok(std::sync::Arc::new(
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
-    async fn packet(socket: &mut TcpStream) -> (u8, Vec<u8>) {
+    async fn packet(socket: &mut (impl tokio::io::AsyncRead + Unpin)) -> (u8, Vec<u8>) {
         let kind = socket.read_u8().await.unwrap();
         let mut size = 0;
         let mut scale = 1;
@@ -503,6 +548,104 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+    const TLS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mqtt_tls");
+    /// One-connection TLS broker on 127.0.0.1: CONNECT -> CONNACK, then hands
+    /// back the first PUBLISH body. Certificate signed by the fixture CA.
+    async fn tls_broker() -> (u16, tokio::task::JoinHandle<Option<Vec<u8>>>) {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+        let certs = CertificateDer::pem_file_iter(format!("{TLS_DIR}/server.pem"))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key = PrivateKeyDer::from_pem_file(format!("{TLS_DIR}/server.key")).unwrap();
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let broker = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            // A client that rejects the certificate aborts the handshake.
+            let mut tls = acceptor.accept(socket).await.ok()?;
+            assert_eq!(packet(&mut tls).await.0, 0x10);
+            tls.write_all(&[0x20, 2, 0, 0]).await.unwrap();
+            let (kind, body) = packet(&mut tls).await;
+            assert_eq!(kind, 0x30);
+            Some(body)
+        });
+        (port, broker)
+    }
+    fn tls_telegraf(port: u16, ca_file: Option<&str>) -> Telegraf {
+        let mut cfg = Telegraf {
+            protocol: Protocol::Mqtt,
+            max_retries: 1,
+            ..Default::default()
+        };
+        cfg.mqtt.host = "127.0.0.1".into();
+        cfg.mqtt.port = port;
+        cfg.mqtt.tls = true;
+        cfg.mqtt.ca_file = ca_file.map(|name| format!("{TLS_DIR}/{name}").into());
+        cfg
+    }
+    #[tokio::test]
+    async fn mqtt_tls_publishes_through_a_broker_signed_by_ca_file() {
+        let (port, broker) = tls_broker().await;
+        let mut writer = Writer::new(
+            tls_telegraf(port, Some("ca.pem")),
+            Arc::new(Metrics::default()),
+        );
+        timeout(Duration::from_secs(5), async {
+            writer.initialize().await.unwrap();
+            let mut batch = Batch {
+                data: "m value=1 42\n".into(),
+                points: 1,
+                fields: 1,
+            };
+            writer.write(&mut batch).await.unwrap();
+            let body = broker.await.unwrap().expect("TLS handshake");
+            let topic = u16::from_be_bytes([body[0], body[1]]) as usize;
+            assert_eq!(&body[2 + topic..], b"m value=1 42\n");
+        })
+        .await
+        .unwrap();
+    }
+    #[tokio::test]
+    async fn mqtt_tls_rejects_a_broker_outside_the_trusted_roots() {
+        // Public Mozilla roots do not contain the fixture CA, and a CA file
+        // that is not the issuer must not be trusted either.
+        for ca_file in [None, Some("server.pem")] {
+            let (port, broker) = tls_broker().await;
+            let mut writer = Writer::new(tls_telegraf(port, ca_file), Arc::new(Metrics::default()));
+            let result = timeout(Duration::from_secs(5), writer.initialize())
+                .await
+                .unwrap();
+            assert!(result.is_err(), "{ca_file:?} must not be trusted");
+            assert!(
+                broker.await.unwrap().is_none(),
+                "no MQTT data over a rejected TLS session"
+            );
+        }
+    }
+    #[test]
+    fn mqtt_tls_ca_file_errors_name_the_file() {
+        let mut cfg = crate::config::Mqtt {
+            tls: true,
+            ..Default::default()
+        };
+        for (name, needle) in [("missing.pem", "Reading"), ("server.key", "no certificate")] {
+            cfg.ca_file = Some(format!("{TLS_DIR}/{name}").into());
+            let error = format!("{:#}", mqtt_tls(&cfg).unwrap_err());
+            assert!(error.contains(needle) && error.contains(name), "{error}");
+        }
+        cfg.ca_file = Some(format!("{TLS_DIR}/ca.pem").into());
+        assert!(mqtt_tls(&cfg).is_ok());
     }
     #[tokio::test]
     async fn failed_mqtt_close_consumes_transport_and_can_be_repeated() {

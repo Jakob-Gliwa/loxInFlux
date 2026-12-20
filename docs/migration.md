@@ -82,13 +82,13 @@ must not be mistaken for changes already present in the old release.
 | Type/UUID filters and parent filters | Supported, including unexpected WebSocket events |
 | Linked visible controls | Promoted after discovery; blacklist semantics preserved |
 | XML duplicate attributes/BOM/recovery | Streaming parser, first duplicate wins, recover parsed prefix |
-| ZIP and bare LoxCC | Magic-based detection, LZ4 block/frame, CRC and size validation |
-| LoxAPP3 JSON | ZIP member or separate `/data/LoxAPP3.json` download |
-| Config cache and reconnect refresh | No disk cache; periodic and reconnect version checks over the encrypted WebSocket, HTTP download only when the version changed |
+| ZIP and bare LoxCC | `LoxClient::config_xml` in loxwebsocket: newest file in `/prog`, token-hash download, unpacking |
+| LoxAPP3 JSON | ZIP member, or `structure_file()` over the WebSocket for an unknown version |
+| Config cache and reconnect refresh | No disk cache; periodic and reconnect version checks over the encrypted WebSocket, download only when the version changed |
 | UDP/TCP/MQTT/execd | All supported; batching, framed writes and bounded retries |
 | Rounding | Same setting; optional decimal rounding, never integer truncation |
 | Graceful shutdown | Stop producers, close WebSocket, drain output with deadline |
-| HTTP redirects and HTTP-200 LL errors | Bounded redirects; JSON/XML status checked before decoding |
+| HTTP redirects and HTTP-200 LL errors | Redirects reported as errors; JSON/XML status checked before decoding |
 | Execd log severities | Legacy stderr prefixes retained; stdout reserved for metrics |
 | Health and metrics | HTTP readiness/liveness and Prometheus, no separate sidecar |
 
@@ -122,26 +122,27 @@ recorded in the October audits.
 
 ## Reuse provenance
 
-`src/archive.rs` follows the LoxCC header/CRC/LZ4 design in loxMqttRelay commit
-`54dacfbb74d1d3cafb2cab98674186c37526f6a4`; it uses a maintained ZIP reader with
-restricted features and bounded output. XML recovery follows the same project's
-streaming approach, expanded for loxInFlux metadata and control selection.
+Selecting, downloading and unpacking the configuration (LoxCC and ZIP) is
+done by loxwebsocket's `config` feature since 0.6; the former `src/archive.rs`
+(after loxMqttRelay commit `54dacfbb74d1d3cafb2cab98674186c37526f6a4`) is gone.
+XML recovery follows loxMqttRelay's streaming approach, expanded for loxInFlux
+metadata and control selection.
 
-`tests/support/loxwebsocket/` is copied from loxwebsocketclient-rs commit
-`cfce7bd65626902b8823a2c4dcc322e78b98eedb` (MIT, Jakob Gliwa), extended with
+`tests/support/loxwebsocket/` is copied from the `tests/common` fake of the
+loxwebsocket 0.6.1 crate (MIT, Jakob Gliwa), extended with
 configuration files and poll responses. Its real RSA/AES/token/visu handshake
 makes the bridge tests exercise the actual client rather than mocking it out.
 The upstream MIT notice is retained in the root LICENSE.
 
 The subsequent [relay audit](relay-audit.md) reviews the standalone Rust port
 through 0.5.0, ports selective XML/JSON reading and recovery fixes, and measures
-them against the initial implementation. Runtime uses loxwebsocket **0.3.2**;
-the fake-server files retain the original 0.3.1 provenance described above.
+them against the initial implementation. Runtime uses loxwebsocket **0.6.1**,
+with TLS to the Miniserver as described in the README ("Miniserver TLS").
 
 The pinned client does not emit `ConnectionClosed` for every transport failure
 (notably unexpected EOF/read timeout). A one-second state observer compensates:
 readiness drops and dedup observations are invalidated before reconnect snapshots
-arrive. Client 0.3.2 also invokes the raw-payload hook during authentication, so
+arrive. The client also invokes the raw-payload hook during authentication, so
 early event tables share a fresh timestamp per payload. The second relay audit
 removed the obsolete fallback that read the clocks for every early record.
 
