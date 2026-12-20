@@ -1,5 +1,110 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **TLS to the Miniserver is verified.** On port 443 loxInFlux used to accept
+  any certificate (`tls_verify = false`, the default), so anyone in between
+  could read and alter the session, and on port 80 (plain http) someone who
+  could intercept the traffic could relay the login and obtain the
+  full-access user's token. Now the default (`tls = "auto"`) always connects
+  with TLS on port 443, whatever `port` says, and checks the Miniserver's public Loxone Cloud certificate: the chain against
+  the Mozilla roots, the name against its serial number.
+- The session token no longer crosses plain `ws://` readable (loxwebsocket
+  0.5: `getjwt`/`refreshjwt` as `fenc`; 0.6.1: every spelling of a token
+  command). A late answer to a timed-out grabber poll can no longer be handed
+  to the next poll (0.6.1). Fragmented WebSocket messages are
+  capped at 64 MiB, and the UUID maps use a randomly seeded hash.
+- The Miniserver password no longer goes over HTTP. loxwebsocket 0.4 fetches
+  the handshake's public key without credentials, and the configuration
+  download (`dev/fslist`, `dev/fsget`) is authenticated with a one-time hash
+  of the WebSocket session's token instead of Basic Auth. Before, every
+  start, configuration change and WebSocket reconnect sent the full-access
+  user's password, unencrypted on port 80.
+- The version check at startup runs over the encrypted WebSocket too, and
+  `LoxAPP3.json`, when needed for an unknown version, is fetched over the
+  WebSocket instead of HTTP.
+
+### Added
+
+- `miniserver.tls`: `auto` (default), `loxonecloud`, `loxonecloud-offline`,
+  `webpki`, `pinned` or `off`, with `miniserver.serial` and
+  `miniserver.cert_sha256`. See README, "Miniserver TLS". `loxonecloud-offline`
+  refuses to start without a serial or a known key, so a first contact cannot
+  adopt another Miniserver's certificate.
+- The serial and certificate key learned on the first connection, and a
+  renewed key after a reconnect, are written into `config.toml`, editing only
+  those two entries. A read-only file is not an error; the entries are logged
+  for adding by hand.
+- A refused Miniserver certificate is reported with its likely cause
+  (expired, wrong serial, unknown issuer, wrong key).
+- MQTT over TLS: `telegraf.mqtt.tls` and optional `telegraf.mqtt.ca_file`.
+  Off by default, so existing configs are unchanged. Uses ring and the
+  bundled Mozilla roots (no aws-lc-rs, no system store needed in the scratch
+  image); `ca_file` replaces the public roots.
+
+### Fixed
+
+- The grabber's JSON repair fallback caps embedded-JSON probes at 64 per
+  response, keeping crafted responses linear instead of quadratic.
+- Measurement names and field keys drop trailing backslashes (a name of only
+  backslashes becomes `_`). Before, such a name escaped the following
+  separator and Telegraf rejected or mis-parsed the line. Tag values keep the
+  legacy guard.
+
+### Changed
+
+- **Breaking: `auto` (the default) always connects with TLS on port 443** and
+  ignores `miniserver.port`, with a warning when it is not 443. There is no
+  fallback to http. A Generation 2 Miniserver on port 80 keeps working (over
+  443 now); it gets a new token once, as the client identity is derived from
+  the URL. To adapt:
+  - Generation 1 (no TLS): `tls = "off"` with `port = 80` (or its port).
+  - TLS on another port (port forwarding): `tls = "loxonecloud"` with that port.
+  - A Miniserver kept offline whose certificate expired:
+    `tls = "loxonecloud-offline"` with `serial`.
+  - A certificate of your own: `pinned` or `webpki`.
+  Insecure (any certificate on 443) is gone.
+- `config/default_config.toml` now uses port 443 and `tls = "loxonecloud"`,
+  and the documented Docker mount is writable (`:ro` dropped).
+- `miniserver.tls_verify` is the old spelling of `tls = "webpki"`; it still
+  works under `auto` and is refused next to another mode.
+- loxwebsocket 0.6.1 (with feature `config`). The configuration comes from
+  `LoxClient::config_xml`: selecting the newest file in `/prog`, the
+  token-authenticated download and LoxCC/zip unpacking all live in
+  loxwebsocket now, sharing the WebSocket's TLS settings. Its timeouts apply
+  (30 s for the listing, 120 s for the file) instead of
+  `miniserver.request_timeout`. reqwest is gone, and `--healthcheck` probes
+  the monitoring endpoint over plain TCP. One TLS stack (rustls with ring)
+  remains; `zip`, `lz4_flex`, `crc32fast` and the own download code are no
+  longer part of loxInFlux.
+- Startup order: the WebSocket connects before the configuration is
+  downloaded, because the download authenticates with its token. The initial
+  snapshot waits in the input queue (`telegraf.queue_capacity`, default
+  65536) until the routes are known; an overflow stops loxInFlux with an
+  error, as before.
+- Redirects from the Miniserver are no longer followed; a redirect is
+  reported as an error naming its target.
+- The client UUID sent to the Miniserver is derived from URL and user and no
+  longer changes with each release; the token list still shows the version.
+- The newest configuration in `/prog` is chosen by loxwebsocket, by timestamp
+  first as before (loxwebsocket 0.4.1), so a project restored from an older
+  file still wins over a newer-numbered stale deployment.
+- The Docker image no longer ships `/etc/ssl/certs/ca-certificates.crt`.
+  Nothing reads the system trust store: TLS to the Miniserver and MQTT uses
+  the compiled-in Mozilla roots or `telegraf.mqtt.ca_file`.
+- quick-xml 0.42 (str-based API). Parse output is byte-identical on three real
+  exports; parse time +2–4 % (quick-xml now validates UTF-8 per event),
+  allocations unchanged.
+- Rust 1.100 (toolchain 1.100.1 in CI, release and Docker).
+- Tests no longer depend on `rand`; the fake Miniserver derives salts from
+  std's randomly seeded hasher.
+- rsa 0.10 throughout (loxwebsocket 0.4 and the test fake); the
+  RUSTSEC-2023-0071 audit exception is gone. The test fake Miniserver follows
+  loxwebsocket 0.6.1's, including token-authenticated HTTP and `fenc`.
+- Semver-compatible dependency updates (`cargo update`).
+
 ## 0.5.0
 
 Rust rewrite of loxInFlux. **Breaking:** the data written to InfluxDB changes.

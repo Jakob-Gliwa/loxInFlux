@@ -21,6 +21,26 @@ struct Args {
     #[arg(long)]
     healthcheck: bool,
 }
+/// `GET /health` on the local monitoring endpoint; succeeds on status 200.
+/// Plain HTTP/1.1 over TCP: the probe needs nothing an HTTP client adds.
+async fn healthcheck(addr: std::net::SocketAddr) -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await?;
+    stream
+        .write_all(
+            format!("GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await?;
+    // "HTTP/1.1 200 OK": the status code is bytes 9..12 of the status line.
+    let mut status = [0u8; 12];
+    stream.read_exact(&mut status).await?;
+    anyhow::ensure!(
+        status.starts_with(b"HTTP/1.") && &status[9..] == b"200",
+        "Health check failed: {}",
+        String::from_utf8_lossy(&status[9..])
+    );
+    Ok(())
+}
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<ExitCode> {
     let args = Args::parse();
@@ -67,13 +87,9 @@ async fn main() -> Result<ExitCode> {
                 std::net::Ipv6Addr::LOCALHOST.into()
             });
         }
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(3))
-            .build()?
-            .get(format!("http://{addr}/health"))
-            .send()
-            .await?
-            .error_for_status()?;
+        tokio::time::timeout(Duration::from_secs(3), healthcheck(addr))
+            .await
+            .map_err(|_| anyhow::anyhow!("Monitoring endpoint did not answer within 3 s"))??;
         return Ok(ExitCode::SUCCESS);
     }
     tracing::info!(

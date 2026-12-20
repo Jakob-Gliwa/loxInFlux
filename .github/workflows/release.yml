@@ -23,7 +23,7 @@ permissions:
 
 env:
   IMAGE_NAME: ${{ vars.DOCKER_USERNAME }}/loxinflux
-  RUST_TOOLCHAIN: "1.99.0"
+  RUST_TOOLCHAIN: "1.100.1"
   CARGO_TERM_COLOR: always
 
 jobs:

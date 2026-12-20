@@ -24,8 +24,20 @@ fn append_escaped(out: &mut String, s: &str, equals: bool) {
     }
 }
 
+/// Line protocol has no encoding for a trailing backslash in a measurement or
+/// field key: it escapes the following separator. Appending a space (the
+/// tag-value guard) still breaks Telegraf's parser for an even count, so drop
+/// trailing backslashes instead; a name made only of them becomes `_`. Checked
+/// against Telegraf's influx parser and influxdata/line-protocol v2.
+fn without_trailing_backslash(name: &str) -> &str {
+    match name.trim_end_matches('\\') {
+        "" if !name.is_empty() => "_",
+        trimmed => trimmed,
+    }
+}
+
 pub fn prefix(measurement: &str, tags: &BTreeMap<String, String>) -> String {
-    let mut out = escape(measurement, false);
+    let mut out = escape(without_trailing_backslash(measurement), false);
     for (key, value) in tags {
         if !value.is_empty() {
             out.push(',');
@@ -55,7 +67,7 @@ pub fn append_field_key(out: &mut String, name: &str, text: bool, separate: bool
     } else if separate && (name.starts_with("__text__") || name.starts_with("__number__")) {
         out.push_str("__number__");
     }
-    append_escaped(out, name, true);
+    append_escaped(out, without_trailing_backslash(name), true);
 }
 
 pub fn append_value(out: &mut String, value: &Value) {
@@ -87,6 +99,26 @@ pub fn finish(out: &mut String, timestamp: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trailing_backslashes_never_escape_the_separator() {
+        let tags = BTreeMap::from([("room".to_owned(), "a".to_owned())]);
+        for (name, kept) in [
+            ("x\\", "x"),
+            ("x\\\\", "x"),
+            ("x\\\\\\", "x"),
+            ("\\", "_"),
+            ("a\\b", "a\\b"),
+        ] {
+            assert_eq!(prefix(name, &BTreeMap::new()), format!("{kept} "));
+            assert_eq!(prefix(name, &tags), format!("{kept},room=a "));
+            assert_eq!(field_key(name, false, false), kept);
+            assert_eq!(field_key(name, true, true), format!("__text__{kept}"));
+        }
+        // Tag values keep the legacy guard, which both parsers accept.
+        let tags = BTreeMap::from([("room".to_owned(), "x\\".to_owned())]);
+        assert_eq!(prefix("m", &tags), "m,room=x\\  ");
+        assert_eq!(field_key("", false, false), "");
+    }
     #[test]
     fn metadata_matches_legacy_writer_for_tabs_unicode_and_terminal_backslashes() {
         #[derive(serde::Deserialize)]

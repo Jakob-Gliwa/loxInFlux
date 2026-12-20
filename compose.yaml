@@ -7,4 +7,6 @@ services:
     ports:
       - "9108:9108"
     volumes:
-      - ./config:/app/config:ro
+      # Writable: loxInFlux saves the Miniserver's serial and certificate key
+      # into config.toml (README, "Miniserver TLS").
+      - ./config:/app/config

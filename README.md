@@ -12,7 +12,7 @@ Telegraf as Influx line protocol, so you can store and visualize your smart home
 data in InfluxDB or any other output Telegraf supports.
 
 Since **0.5.0** loxInFlux is a single Rust binary (no Python runtime). It uses
-[loxwebsocket](https://github.com/Jakob-Gliwa/loxwebsocketclient-rs) **0.3.2**
+[loxwebsocket](https://github.com/Jakob-Gliwa/loxwebsocketclient-rs) **0.6.1**
 for the Miniserver connection and writes over UDP, TCP, MQTT 3.1.1 (QoS 0) or
 execd/stdout. The last Python release is
 [0.3.0](https://github.com/Jakob-Gliwa/loxInFlux/releases/tag/v0.3.0).
@@ -107,20 +107,35 @@ docker run --rm -v "$PWD/config:/app/config:ro" acidcliff/loxinflux:latest --che
 docker run -d \
   --name loxinflux \
   -e TZ="<your timezone>" \
-  -v "$PWD/config:/app/config:ro" \
+  -v "$PWD/config:/app/config" \
   -p 9108:9108 \
   --restart unless-stopped \
   acidcliff/loxinflux:latest
 ```
 
+The config directory is mounted writable: on the first TLS connection
+loxInFlux writes the Miniserver's serial and certificate key into
+`config.toml` (see [Miniserver TLS](#miniserver-tls)). With `:ro` it keeps
+working and logs what to enter by hand instead.
+
 The `-p 9108:9108` mapping is only needed if something outside the container
 (Prometheus, Uptime Kuma) should reach the health and metrics endpoint. The
-configuration HTTP endpoints require a Miniserver user with full access. Those
-HTTP requests carry the credentials as Basic auth, unencrypted on port 80, so
-they are limited to startup, actual configuration changes and a failed version
-check. The periodic
-check (`general.config_refresh_interval`) asks for the version over the
-encrypted WebSocket session instead.
+configuration download needs a Miniserver user with full access. The password
+never goes over HTTP: the WebSocket session logs in with an encrypted token, and
+each configuration request is authenticated with a one-time hash of that token,
+which the Miniserver accepts once; the token itself comes back encrypted too.
+By default (`tls = "auto"`) loxInFlux always connects with verified TLS on
+port 443, whatever `miniserver.port` says. Plain HTTP (`tls = "off"`, needed
+for a Generation 1 Miniserver) exposes no reusable credential to someone who
+only listens, but it does not stand up to someone who can intercept the
+traffic (ARP or DNS spoofing on the LAN): without TLS nothing authenticates the
+Miniserver's public key, so an interceptor can relay the login and obtain the
+full-access user's token. Values and the configuration file cross the network
+readable as well. Use it only on a network you trust. The version check (at startup and every
+`general.config_refresh_interval`) runs over the encrypted WebSocket session; the
+configuration is downloaded only at startup and when it changed. At startup the
+WebSocket connects first, so its initial values wait in the input queue
+(`telegraf.queue_capacity`) until the configuration is loaded.
 
 ### Image tags
 
@@ -133,8 +148,8 @@ encrypted WebSocket session instead.
 
 Images are published for `linux/amd64` and `linux/arm64`. They contain only the
 statically linked binary (built with musl for the baseline CPU of each
-architecture, so any x86-64 machine and any 64-bit Raspberry Pi works) and the
-CA certificate bundle. To inspect the container from the outside, use
+architecture, so any x86-64 machine and any 64-bit Raspberry Pi works); the
+Mozilla roots for TLS are compiled in. To inspect the container from the outside, use
 `docker logs loxinflux`, `curl http://HOST:9108/health` or `/metrics`.
 
 ## Configuration
@@ -154,11 +169,13 @@ rounding_precision = 5    # decimal places when round_floats = true
 
 [miniserver]
 host = "192.168.1.100"
-port = 80                 # 443 selects HTTPS, any other port HTTP
+port = 443                # ignored under tls = "auto" (always 443); 80 for tls = "off"
+tls = "loxonecloud"       # see "Miniserver TLS"; "off" for plain http
+serial = ""               # learned on the first connection, then enforced
+cert_sha256 = ""          # written by loxInFlux; your own pin only with tls = "pinned"
 user = "user"
 password = "password"
 visu_password = "visupassword"  # only for visualization-password secured controls
-# tls_verify = false      # default; accepts the Miniserver's self-signed certificate
 
 [telegraf]
 host = "192.168.1.101"
@@ -170,7 +187,93 @@ host = "192.168.1.102"
 port = 1883
 topic = "loxone/metrics"
 client_id = "loxinflux"
+# tls = true              # encrypt the broker connection (usually port 8883)
+# ca_file = "ca.pem"      # trust only this CA, e.g. for a self-signed broker
 ```
+
+MQTT credentials travel in cleartext unless `tls = true`. With TLS on and no
+`ca_file`, the broker needs a certificate from a public CA (Mozilla roots).
+With `ca_file` (PEM, relative to the config directory), only that CA is
+trusted. Either way the certificate must name the configured `host`; for an
+IP address that means an IP entry in its subjectAltName.
+
+### Miniserver TLS
+
+`miniserver.tls` decides how the connection to the Miniserver is secured:
+
+| mode | for | what is checked |
+| --- | --- | --- |
+| `loxonecloud` | a Generation 2 Miniserver reached by IP, the usual case | the public chain, and the name `*.<serial>.dyndns.loxonecloud.com` against `serial` |
+| `loxonecloud-offline` | a Generation 2 Miniserver kept without internet access | as `loxonecloud`, and an expired certificate passes with the one key in `cert_sha256` |
+| `webpki` | a certificate from a public CA uploaded in Loxone Config | the public chain, and the name against `host`, which then has to be that name |
+| `pinned` | a certificate you uploaded that no public CA vouches for | only the public key, against `cert_sha256`; issuer and expiry do not matter |
+| `off` | a Generation 1 Miniserver without TLS | nothing: plain `ws://` and `http://` |
+| `auto` | the default when the field is missing, also for configurations from before 0.6 | always `loxonecloud` on port 443; a different `port` is ignored with a warning (`port = 443` silences it), never a fallback to http. `tls_verify = true` makes it `webpki`, as before |
+
+`auto` never falls back to plain http when 443 does not answer: anyone able to
+block 443 could otherwise force the unencrypted login. A Generation 1
+Miniserver needs `tls = "off"` with its `port`; TLS on a port other than 443
+(port forwarding) needs `tls = "loxonecloud"` with that port. A failed
+connection under `auto` says so.
+
+Settings that contradict each other (a TLS mode on port 80, `cert_sha256`
+under `webpki`, `pinned` without a fingerprint) stop loxInFlux at startup with
+what to change, and a refused certificate is reported with its likely cause.
+
+**`loxonecloud`.** A Miniserver presents a public Let's Encrypt certificate for
+`*.<serial>.dyndns.loxonecloud.com`, so loxInFlux checks the chain against the
+public roots and the name against the Miniserver's serial number rather than
+the address it dialled. That survives the renewal every few months, and no
+certificate but the one issued for that Miniserver passes. Leave `serial` empty
+and it is learned on the first connection and written to `config.toml` at once,
+with a warning in the log that names it: compare it with the serial on the
+device or in Loxone Config. Until then any valid Loxone Cloud certificate is
+accepted, so on an untrusted network enter it yourself (twelve hex digits; `:`
+and `-` are ignored). The host running loxInFlux needs a correct clock.
+
+Each time a certificate passes, loxInFlux writes the fingerprint of its key to
+`cert_sha256`. Nothing checks against it while the certificate is valid; it is
+there for the day it is not.
+
+**`loxonecloud-offline`.** A Miniserver without internet access cannot renew
+its certificate, which expires after at most 90 days. This mode checks
+everything `loxonecloud` does and then accepts the expired certificate, but
+only if its key is the one in `cert_sha256`, the key of the last certificate
+that passed in full. An expired certificate with any other key is refused, and
+each acceptance is logged as a warning. If loxInFlux never saw the certificate
+while it was valid, the first expired one with the right chain and serial is
+accepted once and its key written down. For that first contact `serial` is
+required (from the device or Loxone Config): without it, or a key on file,
+loxInFlux refuses to start in this mode. What this mode gives up is the expiry date: a key copied off the
+Miniserver stays good for as long as it is set. If it refuses an expired
+certificate, the key is not the one on file, which is what an attack looks
+like; clear `cert_sha256` only if you know why the key changed (Miniserver
+replaced or reset).
+
+**`pinned`.** For a certificate of your own that no public CA issued, pin its
+key. Take the fingerprint from the certificate file you uploaded in Loxone
+Config (the Miniserver's own certificate first in it):
+
+```sh
+openssl x509 -in miniserver-cert.pem -pubkey -noout \
+  | openssl pkey -pubin -outform der \
+  | openssl dgst -sha256
+```
+
+and put the 64 hex digits into `cert_sha256` (colons are fine). loxInFlux never
+writes that field under `pinned`. Do not read the fingerprint off the
+connection (`openssl s_client`), least of all after loxInFlux refused a
+certificate: whoever sits in between would be pinned for good. The file is the
+one source they cannot have touched.
+
+**Writing to `config.toml`.** Only `serial` (when empty) and `cert_sha256` (when
+it changed) in `[miniserver]` are written, and only under `auto` (without
+`tls_verify`), `loxonecloud` and `loxonecloud-offline`. The rest of the file, comments
+included, stays as it is; the file is replaced through a temporary file in the
+same directory and keeps its mode (written in place where the directory is not
+writable). A read-only file is respected: if it cannot be written (`:ro` mount,
+`chmod 444`, no permission), loxInFlux keeps running and logs the entries to
+add by hand; until they are in the file, every start learns them afresh.
 
 New in 0.5 (all optional; an existing config keeps the 0.3 write behavior
 without them):
@@ -392,7 +495,7 @@ Measurements are in [docs/performance.md](docs/performance.md) and the
 
 ## Building from source
 
-Requires Rust 1.99 or newer.
+Requires Rust 1.100 or newer.
 
 ```sh
 cargo build --release --locked
