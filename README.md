@@ -31,6 +31,29 @@ graph LR
     D -->|Query| E[Grafana]
 ```
 
+## Breaking changes in 0.6.0
+
+**Read this before you pull `:latest`.** The data written to InfluxDB has the
+same schema as 0.5. What changed is the connection to the Miniserver: the
+default (`miniserver.tls = "auto"`) now always uses **verified TLS on port 443**,
+whatever `port` says, with no fallback to http.
+
+A Generation 2 Miniserver that is reachable on port 443 and has a valid Loxone
+certificate needs no change. Adjust `[miniserver]` in these cases:
+
+| Your setup | Set |
+| --- | --- |
+| Generation 1 Miniserver (no TLS) | `tls = "off"` and `port = 80` (or its http port) |
+| TLS on another port (port forwarding) | `tls = "loxonecloud"` and that `port` |
+| Offline Miniserver with an expired certificate | `tls = "loxonecloud-offline"` and `serial` |
+| Your own certificate (reverse proxy, CA) | `tls = "webpki"` or `"pinned"` |
+
+Accepting any certificate is no longer possible. Also mount the config directory
+writable (drop `:ro`), so that loxInFlux can save the serial and certificate key
+it learns; with a read-only mount it keeps running and logs the two lines to add
+by hand. Details: [Miniserver TLS](#miniserver-tls). To stay on the old
+behaviour, pin `acidcliff/loxinflux:0.5`.
+
 ## Breaking changes in 0.5.0
 
 **Read this before you pull `:latest`.** Your existing `config.toml` loads
@@ -141,7 +164,8 @@ WebSocket connects first, so its initial values wait in the input queue
 
 | Tag | Content |
 | --- | --- |
-| `latest`, `0.5`, `0.5.0` | Latest stable release |
+| `latest`, `0.6`, `0.6.0` | Latest stable release |
+| `0.5`, `0.5.0` | Previous release, without verified TLS |
 | `0.3`, `0.3.0` | Last Python release |
 | `experimental` | Current `main`, not released yet |
 | `experimental-<branch>`, `experimental-<sha>` | Builds of a branch or commit for testing |

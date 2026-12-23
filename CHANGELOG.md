@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
+
+The connection to the Miniserver is now verified TLS. **Breaking** for
+Generation 1 and some other setups, see the
+[README](README.md#breaking-changes-in-060). The data written to InfluxDB has
+the same schema as 0.5.
 
 ### Security
 
