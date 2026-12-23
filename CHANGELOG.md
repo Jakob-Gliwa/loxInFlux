@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Firmware 17.3.12.11 and later:** the Miniserver answered the
+  configuration download with 403, so loxInFlux could not start. loxInFlux now
+  asks for a token with the right to Loxone Config (loxwebsocket 0.7.0,
+  `admin_access`), which that firmware requires.
+
+### Changed
+
+- The Miniserver user needs the right to Loxone Config (an admin user). The
+  documentation already asked for full access; a user without that right now
+  stops at startup with an error naming the missing right, also on older
+  firmware that used to serve the configuration without it.
+- loxwebsocket 0.7.0: a throttled login (429) keeps its token instead of
+  asking for a new one at once, refusals of the configuration download name
+  the token's rights and the firmware version, and the learned serial number
+  is no longer logged at `info`.
+
 ## 0.6.0
 
 The connection to the Miniserver is now verified TLS. **Breaking** for

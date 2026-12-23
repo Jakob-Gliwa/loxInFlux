@@ -129,14 +129,14 @@ XML recovery follows loxMqttRelay's streaming approach, expanded for loxInFlux
 metadata and control selection.
 
 `tests/support/loxwebsocket/` is copied from the `tests/common` fake of the
-loxwebsocket 0.6.1 crate (MIT, Jakob Gliwa), extended with
+loxwebsocket 0.7.0 crate (MIT, Jakob Gliwa), extended with
 configuration files and poll responses. Its real RSA/AES/token/visu handshake
 makes the bridge tests exercise the actual client rather than mocking it out.
 The upstream MIT notice is retained in the root LICENSE.
 
 The subsequent [relay audit](relay-audit.md) reviews the standalone Rust port
 through 0.5.0, ports selective XML/JSON reading and recovery fixes, and measures
-them against the initial implementation. Runtime uses loxwebsocket **0.6.1**,
+them against the initial implementation. Runtime uses loxwebsocket **0.7.0**,
 with TLS to the Miniserver as described in the README ("Miniserver TLS").
 
 The pinned client does not emit `ConnectionClosed` for every transport failure
