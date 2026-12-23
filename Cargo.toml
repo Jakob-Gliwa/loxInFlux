@@ -16,7 +16,7 @@ clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 itoa = "1"
 # `config`: download and unpack the Miniserver configuration (LoxCC/zip).
-loxwebsocket = { version = "=0.6.1", features = ["config"] }
+loxwebsocket = { version = "=0.7.0", features = ["config"] }
 quick-xml = "0.42"
 regex = "1"
 rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }

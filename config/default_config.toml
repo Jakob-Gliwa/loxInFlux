@@ -16,7 +16,7 @@ port = 443 # Used by the explicit modes; tls = "auto" always connects on 443. A 
 tls = "loxonecloud" # loxonecloud | loxonecloud-offline | webpki | pinned | off | auto - see README "Miniserver TLS"
 serial = "" # Miniserver serial number; learned on the first connection, written here, then enforced
 cert_sha256 = "" # Written by loxInFlux (key of the last verified certificate). Your own value only with tls = "pinned"
-user = "user"
+user = "user" # Needs the right to Loxone Config (admin user): the configuration download requires it since firmware 17.3.12.11
 password = "password"
 visu_password = "visupassword" # Optional: Set if you have visualization password secured controls 
 max_reconnect_attempts = 0 # Optional (Default: 0): number of retries to establish connection to miniserver if connection is lost. Not set / set to 0 will result in unlimited retries - Default 0

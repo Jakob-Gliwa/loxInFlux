@@ -35,7 +35,10 @@ fn fake_config(xml: &[u8]) -> FakeConfig {
 }
 async fn start(cfg: FakeConfig) -> (FakeMiniserver, LoxClient<RecordingHandler>, Config) {
     let fake = FakeMiniserver::start(cfg).await;
-    let client = LoxClient::connect(common::test_config(&fake), RecordingHandler::new().0)
+    // As the bridge does: the configuration needs a token with the Config right.
+    let mut ws = common::test_config(&fake);
+    ws.admin_access = true;
+    let client = LoxClient::connect(ws, RecordingHandler::new().0)
         .await
         .unwrap();
     let mut config = Config::default();

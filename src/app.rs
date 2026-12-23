@@ -46,7 +46,7 @@ impl Handler {
         );
     }
     fn observed(&mut self) {
-        // The client (0.6.1 too) calls on_raw_payload during authentication
+        // The client (0.7.0 too) calls on_raw_payload during authentication
         // too. All records in that table share its receive time: no clock
         // reads per record, even before Connected/Reconnected arrives.
         metrics::inc(&self.metrics.values_received);
@@ -349,6 +349,9 @@ fn connect_config(config: &Config, endpoint: &crate::tls::Endpoint) -> ConnectCo
         &ws.username,
         "loxInFlux",
     ));
+    // Firmware 17.3.12.11 serves the deployed configuration only to a token
+    // with the right to Loxone Config, and loxInFlux cannot run without it.
+    ws.admin_access = true;
     ws.client_info = format!("loxInFlux {}", env!("CARGO_PKG_VERSION"));
     ws.max_reconnect_attempts = ms.max_reconnect_attempts;
     ws.command_timeout_secs = ms.request_timeout;
@@ -715,7 +718,7 @@ impl CycleReport {
 
 async fn checked_command(client: &Client, pacer: &Pacer, command: &str) -> Result<Bytes> {
     pacer.wait().await;
-    // Upstream (0.6.1 too) resolves a mismatched LL.control to the oldest waiter
+    // Upstream (0.7.0 too) resolves a mismatched LL.control to the oldest waiter
     // anyway. Never attach that value to the requested sensor. Its public API
     // exposes only a global mismatch counter, so overlapping requests are
     // conservatively failed too; the next clean polling cycle recovers them.
