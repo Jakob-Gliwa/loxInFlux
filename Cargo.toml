@@ -17,7 +17,7 @@ futures-util = "0.3"
 itoa = "1"
 # `config`: download and unpack the Miniserver configuration (LoxCC/zip).
 loxwebsocket = { version = "=0.6.1", features = ["config"] }
-quick-xml = "0.42"
+quick-xml = "0.43"
 regex = "1"
 rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
 # Explicit ring provider for MQTT TLS: no aws-lc-rs, same provider as loxwebsocket.
