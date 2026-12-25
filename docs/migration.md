@@ -136,7 +136,7 @@ The upstream MIT notice is retained in the root LICENSE.
 
 The subsequent [relay audit](relay-audit.md) reviews the standalone Rust port
 through 0.5.0, ports selective XML/JSON reading and recovery fixes, and measures
-them against the initial implementation. Runtime uses loxwebsocket **0.7.0**,
+them against the initial implementation. Runtime uses loxwebsocket **0.7.1**,
 with TLS to the Miniserver as described in the README ("Miniserver TLS").
 
 The pinned client does not emit `ConnectionClosed` for every transport failure
