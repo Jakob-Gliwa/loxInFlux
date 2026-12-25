@@ -177,7 +177,7 @@ WebSocket connects first, so its initial values wait in the input queue
 
 | Tag | Content |
 | --- | --- |
-| `latest`, `0.7`, `0.7.0` | Latest stable release |
+| `latest`, `0.7`, `0.7.1` | Latest stable release |
 | `0.6`, `0.6.0` | Previous release, for firmware before 17.3.12.11 |
 | `0.5`, `0.5.0` | Without verified TLS |
 | `0.3`, `0.3.0` | Last Python release |

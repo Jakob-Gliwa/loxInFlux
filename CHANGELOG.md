@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.1
+
+### Changed
+
+- rumqttc is the unmodified crate from crates.io again; the vendored copy of
+  0.7.0 is gone. With it `rustls-webpki` 0.102.8 is back in the lockfile,
+  because rumqttc 0.25.1 requires it
+  ([bytebeamio/rumqtt#1067](https://github.com/bytebeamio/rumqtt/issues/1067)).
+  `.cargo/audit.toml` lists its advisories (RUSTSEC-2026-0049, -0098, -0099,
+  -0104, -0382) again. loxInFlux calls none of the affected code: rumqttc only
+  names an error type of that crate, and certificates for MQTT and for the
+  Miniserver are verified with the current `rustls-webpki` 0.103. No other
+  behaviour changes.
+
 ## 0.7.0
 
 Works with Miniserver firmware 17.3.12.11, and no known vulnerability is left in
