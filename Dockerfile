@@ -20,7 +20,6 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY benches ./benches
-COPY vendor ./vendor
 
 # `-C target-feature=+crt-static` is the default for musl targets but is stated
 # here so a future target change cannot silently produce a dynamic binary that
