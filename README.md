@@ -177,7 +177,7 @@ WebSocket connects first, so its initial values wait in the input queue
 
 | Tag | Content |
 | --- | --- |
-| `latest`, `0.7`, `0.7.1` | Latest stable release |
+| `latest`, `0.7`, `0.7.2` | Latest stable release |
 | `0.6`, `0.6.0` | Previous release, for firmware before 17.3.12.11 |
 | `0.5`, `0.5.0` | Without verified TLS |
 | `0.3`, `0.3.0` | Last Python release |
@@ -318,8 +318,6 @@ without them):
 
 ```toml
 [processing]
-only_on_change = true     # write a value only when it changes ...
-heartbeat_interval = 3600 # ... and re-send unchanged values once per hour
 parse_numeric_units = true
 separate_text_fields = true
 
@@ -393,10 +391,9 @@ Then add your output, for example InfluxDB v2:
   bucket = "<bucket>"
 ```
 
-With `processing.only_on_change` loxInFlux already suppresses unchanged values.
-Telegraf's [dedup](https://github.com/influxdata/telegraf/tree/master/plugins/processors/dedup)
-and [final](https://github.com/influxdata/telegraf/tree/master/plugins/aggregators/final)
-plugins remain useful for meters that change on every update.
+To drop unchanged values, see [Writing only changes](#writing-only-changes).
+Telegraf's [final](https://github.com/influxdata/telegraf/tree/master/plugins/aggregators/final)
+plugin remains useful for meters that change on every update.
 
 ## Data format
 
@@ -430,21 +427,34 @@ template turns it off.
   log a deprecation warning and are ignored; they will be rejected in a future
   version. Invalid values of supported settings fail validation.
 
-## Change-only writes and heartbeat
+## Writing only changes
+
+Let Telegraf drop unchanged values with its
+[dedup processor](https://github.com/influxdata/telegraf/tree/master/plugins/processors/dedup):
 
 ```toml
-[processing]
-only_on_change = true
-heartbeat_interval = 3600
+[[processors.dedup]]
+  dedup_interval = "3600s"
+  [processors.dedup.tagpass]          # loxInFlux only; keep this last
+    application = ["loxInFlux"]
 ```
 
-Without this table, existing configs keep the write-every-observation behavior;
-the new template enables change-only writes. Comparison happens per UUID, source
-and field after optional rounding. A timer re-sends unchanged values at the
-heartbeat interval, but only while the WebSocket session is healthy. Polled
-fields additionally need a recent observation (within two polling intervals plus
-one request timeout). A disconnect clears the cached observations. A heartbeat
-interval of zero disables re-sending.
+`dedup` creates no points of its own. Once `dedup_interval` has passed, it lets
+the next value that arrives through. Polled controls arrive every polling
+interval, so they are written at least that often; a value the Miniserver only
+pushes when it changes is not repeated. A line that carries only a field its
+series has not had before (a state turning from a number into text, say) is
+held back until the interval has passed.
+
+### Deprecated: `only_on_change` and `heartbeat_interval`
+
+loxInFlux can still do this itself with `processing.only_on_change = true` and
+`processing.heartbeat_interval`, but both **will be removed in a future
+version** and log a warning. Delete them from `config.toml` and add the block
+above to `telegraf.conf`, with your heartbeat interval as `dedup_interval`.
+Until they are gone they behave as before: comparison per UUID, source and
+field after optional rounding, and a timer that re-sends unchanged values while
+the WebSocket session is healthy.
 
 Polling still happens every `general.grabber_interval`: suppressing writes
 reduces database volume, not requests to the Miniserver.

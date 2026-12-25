@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.2
+
+### Deprecated
+
+- `processing.only_on_change` and `processing.heartbeat_interval` will be
+  removed in a future version. With `only_on_change = true` loxInFlux now logs
+  a warning with the Telegraf `dedup` configuration that replaces them. Both
+  keep working until then. See "Writing only changes" in the README, also for
+  what `dedup` does differently.
+
+### Changed
+
+- The configuration template no longer enables change-only writes, so a new
+  installation writes every value unless Telegraf drops the unchanged ones;
+  `config/telegraf.example.conf` does. Existing configurations behave as before.
+
 ## 0.7.1
 
 ### Changed

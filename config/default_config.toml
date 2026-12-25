@@ -129,10 +129,7 @@ uuid_whitelist = [
 ]
 
 [processing]
-# New template: suppress unchanged values. Existing configs without this table
-# keep the legacy write-every-observation behavior.
-only_on_change = true
-heartbeat_interval = 3600 # seconds; 0 disables heartbeats
+# To drop unchanged values use Telegraf's processors.dedup, see telegraf.example.conf.
 drop_empty = true
 drop_placeholders = true
 parse_numeric_units = true
