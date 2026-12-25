@@ -188,6 +188,28 @@ async fn restart_downloads_the_configuration_again() {
 }
 
 #[tokio::test]
+async fn a_user_without_the_config_right_stops_with_a_clear_error() {
+    let (fake, config, _output, _) = setup(false).await;
+    fake.state.set_user_is_admin(false);
+    let error = timeout(
+        Duration::from_secs(10),
+        app::run(config, CancellationToken::new()),
+    )
+    .await
+    .expect("a missing right ends the run instead of retrying")
+    .unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("right to Loxone Config"), "{text}");
+    assert!(
+        !fake
+            .state
+            .http_gets()
+            .iter()
+            .any(|p| p.starts_with("dev/fs"))
+    );
+}
+
+#[tokio::test]
 async fn periodic_version_checks_use_the_websocket_and_skip_loxapp3() {
     let (fake, config, output, _) = setup(false).await;
     let stop = CancellationToken::new();

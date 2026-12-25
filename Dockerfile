@@ -3,7 +3,7 @@
 # 1) Build stage
 # -------------------------------------
 ARG RUST_VERSION=1.100.1
-FROM rust:${RUST_VERSION}-slim-bookworm AS builder
+FROM rust:${RUST_VERSION}-slim-trixie AS builder
 
 # musl, so the result is a static binary with no loader and no libc to ship. That
 # is what makes the final stage `scratch` possible.
@@ -20,6 +20,7 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY benches ./benches
+COPY vendor ./vendor
 
 # `-C target-feature=+crt-static` is the default for musl targets but is stated
 # here so a future target change cannot silently produce a dynamic binary that

@@ -1,0 +1,36 @@
+# rumqttc 0.25.1 as published on crates.io, without its vulnerable and
+# unmaintained dependencies. See PATCH.md. Only the feature loxInFlux enables is
+# declared; the sources of the others are left as they were.
+[package]
+name = "rumqttc"
+version = "0.25.1"
+edition = "2021"
+rust-version = "1.64.0"
+authors = ["tekjar <raviteja@bytebeam.io>"]
+license = "Apache-2.0"
+repository = "https://github.com/bytebeamio/rumqtt"
+description = "An efficient and robust mqtt client for your connected devices"
+publish = false
+
+[features]
+use-rustls-no-provider = ["dep:tokio-rustls", "dep:rustls-native-certs"]
+
+[dependencies]
+bytes = "1.5"
+fixedbitset = "0.5.7"
+flume = { version = "0.11", default-features = false, features = ["async"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+log = "0.4"
+rustls-native-certs = { version = "0.8.1", optional = true }
+thiserror = "2.0.8"
+tokio = { version = "1.36", features = ["rt", "macros", "io-util", "net", "time"] }
+tokio-rustls = { version = "0.26.0", default-features = false, optional = true }
+tokio-stream = "0.1.16"
+tokio-util = { version = "0.7", features = ["codec"] }
+
+[lints.rust]
+# The sources still name the features that are not declared here.
+unexpected_cfgs = "allow"
+# `ClientConfig::builder` in the code for connections without a finished rustls
+# configuration, which loxInFlux never takes. Hidden for the crates.io crate too.
+deprecated = "allow"

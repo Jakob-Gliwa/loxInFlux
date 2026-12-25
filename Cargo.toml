@@ -1,6 +1,6 @@
 [package]
 name = "loxinflux"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.100"
 description = "Loxone Miniserver to Telegraf bridge (Influx line protocol)"
@@ -16,10 +16,11 @@ clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 itoa = "1"
 # `config`: download and unpack the Miniserver configuration (LoxCC/zip).
-loxwebsocket = { version = "=0.6.1", features = ["config"] }
-quick-xml = "0.42"
+loxwebsocket = { version = "=0.7.1", features = ["config"] }
+quick-xml = "0.43"
 regex = "1"
-rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
+# Exactly this version: it is patched below. See vendor/rumqttc/PATCH.md.
+rumqttc = { version = "=0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
 # Explicit ring provider for MQTT TLS: no aws-lc-rs, same provider as loxwebsocket.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ryu = "1"
@@ -39,7 +40,7 @@ webpki-roots = "1"
 tokio = { version = "1", features = ["test-util"] }
 # Test fixtures build LoxCC containers.
 crc32fast = "1"
-lz4_flex = "0.14"
+lz4_flex = "1.0"
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
 percent-encoding = "2.3"
@@ -54,6 +55,13 @@ tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+
+# rumqttc's only release pins a rustls-webpki with open advisories.
+[patch.crates-io]
+rumqttc = { path = "vendor/rumqttc" }
+
+[workspace]
+exclude = ["vendor"]
 
 [profile.release]
 opt-level = 3
