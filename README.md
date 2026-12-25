@@ -12,7 +12,7 @@ Telegraf as Influx line protocol, so you can store and visualize your smart home
 data in InfluxDB or any other output Telegraf supports.
 
 Since **0.5.0** loxInFlux is a single Rust binary (no Python runtime). It uses
-[loxwebsocket](https://github.com/Jakob-Gliwa/loxwebsocketclient-rs) **0.7.0**
+[loxwebsocket](https://github.com/Jakob-Gliwa/loxwebsocketclient-rs) **0.7.1**
 for the Miniserver connection and writes over UDP, TCP, MQTT 3.1.1 (QoS 0) or
 execd/stdout. The last Python release is
 [0.3.0](https://github.com/Jakob-Gliwa/loxInFlux/releases/tag/v0.3.0).
@@ -30,6 +30,14 @@ graph LR
     C -->|Write| D[InfluxDB]
     D -->|Query| E[Grafana]
 ```
+
+## Breaking changes in 0.7.0
+
+**The Miniserver user needs the right to Loxone Config** (an admin user).
+Firmware 17.3.12.11 hands the deployed configuration only to a token with that
+right, and loxInFlux asks for it when it logs in. A user without it stops at
+startup with an error that says so. If your user already has that right, there
+is nothing to change.
 
 ## Breaking changes in 0.6.0
 
@@ -169,8 +177,9 @@ WebSocket connects first, so its initial values wait in the input queue
 
 | Tag | Content |
 | --- | --- |
-| `latest`, `0.6`, `0.6.0` | Latest stable release |
-| `0.5`, `0.5.0` | Previous release, without verified TLS |
+| `latest`, `0.7`, `0.7.0` | Latest stable release |
+| `0.6`, `0.6.0` | Previous release, for firmware before 17.3.12.11 |
+| `0.5`, `0.5.0` | Without verified TLS |
 | `0.3`, `0.3.0` | Last Python release |
 | `experimental` | Current `main`, not released yet |
 | `experimental-<branch>`, `experimental-<sha>` | Builds of a branch or commit for testing |
