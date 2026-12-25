@@ -12,7 +12,7 @@ Telegraf as Influx line protocol, so you can store and visualize your smart home
 data in InfluxDB or any other output Telegraf supports.
 
 Since **0.5.0** loxInFlux is a single Rust binary (no Python runtime). It uses
-[loxwebsocket](https://github.com/Jakob-Gliwa/loxwebsocketclient-rs) **0.6.1**
+[loxwebsocket](https://github.com/Jakob-Gliwa/loxwebsocketclient-rs) **0.7.1**
 for the Miniserver connection and writes over UDP, TCP, MQTT 3.1.1 (QoS 0) or
 execd/stdout. The last Python release is
 [0.3.0](https://github.com/Jakob-Gliwa/loxInFlux/releases/tag/v0.3.0).
@@ -30,6 +30,14 @@ graph LR
     C -->|Write| D[InfluxDB]
     D -->|Query| E[Grafana]
 ```
+
+## Breaking changes in 0.7.0
+
+**The Miniserver user needs the right to Loxone Config** (an admin user).
+Firmware 17.3.12.11 hands the deployed configuration only to a token with that
+right, and loxInFlux asks for it when it logs in. A user without it stops at
+startup with an error that says so. If your user already has that right, there
+is nothing to change.
 
 ## Breaking changes in 0.6.0
 
@@ -143,7 +151,12 @@ working and logs what to enter by hand instead.
 
 The `-p 9108:9108` mapping is only needed if something outside the container
 (Prometheus, Uptime Kuma) should reach the health and metrics endpoint. The
-configuration download needs a Miniserver user with full access. The password
+configuration download needs a Miniserver user with the right to Loxone Config
+(an admin user): since firmware 17.3.12.11 the Miniserver hands the deployed
+configuration only to a token with that right. loxInFlux asks for it when it
+logs in, so a user without it stops at startup with an error that says so,
+instead of failing on the download. Such a token also carries the Miniserver's
+admin rights, so keep `config.toml` private. The password
 never goes over HTTP: the WebSocket session logs in with an encrypted token, and
 each configuration request is authenticated with a one-time hash of that token,
 which the Miniserver accepts once; the token itself comes back encrypted too.
@@ -164,8 +177,9 @@ WebSocket connects first, so its initial values wait in the input queue
 
 | Tag | Content |
 | --- | --- |
-| `latest`, `0.6`, `0.6.0` | Latest stable release |
-| `0.5`, `0.5.0` | Previous release, without verified TLS |
+| `latest`, `0.7`, `0.7.0` | Latest stable release |
+| `0.6`, `0.6.0` | Previous release, for firmware before 17.3.12.11 |
+| `0.5`, `0.5.0` | Without verified TLS |
 | `0.3`, `0.3.0` | Last Python release |
 | `experimental` | Current `main`, not released yet |
 | `experimental-<branch>`, `experimental-<sha>` | Builds of a branch or commit for testing |
@@ -197,7 +211,7 @@ port = 443                # ignored under tls = "auto" (always 443); 80 for tls 
 tls = "loxonecloud"       # see "Miniserver TLS"; "off" for plain http
 serial = ""               # learned on the first connection, then enforced
 cert_sha256 = ""          # written by loxInFlux; your own pin only with tls = "pinned"
-user = "user"
+user = "user"             # needs the right to Loxone Config (admin), see Quick start
 password = "password"
 visu_password = "visupassword"  # only for visualization-password secured controls
 

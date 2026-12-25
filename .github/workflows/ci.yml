@@ -34,7 +34,8 @@ jobs:
   # --- AUDIT STAGE ---
   # Against the advisory database as it is today, not as it was when the
   # lockfile last changed - so an advisory published against an unchanged tree
-  # fails the next run. Accepted advisories live in .cargo/audit.toml.
+  # fails the next run. No advisory is ignored; an accepted one would go into
+  # .cargo/audit.toml with its reason.
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 10

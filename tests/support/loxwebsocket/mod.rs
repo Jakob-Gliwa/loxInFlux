@@ -44,8 +44,9 @@ use loxwebsocket::proto::{DaytimerEntry, WeatherEntry};
 use loxwebsocket::{
     ClientEvent, ConnectConfig, DaytimerEvent, LoxHandler, LoxoneUuid, WeatherEvent,
 };
+use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -454,6 +455,9 @@ pub struct FakeState {
     pub(crate) poll_payloads: Mutex<std::collections::HashMap<String, Vec<u8>>>,
     answer_keepalive: AtomicBool,
     tokens_issued: AtomicU64,
+    /// `tokenRights` of the issued token.
+    token_rights: AtomicU32,
+    user_is_admin: AtomicBool,
     /// One-time keys handed out by `GET /jdev/sys/getkey`; each accepts one
     /// `autht` hash and is gone after.
     http_keys: Mutex<Vec<String>>,
@@ -462,6 +466,7 @@ pub struct FakeState {
     prog_file: Mutex<Option<(String, Vec<u8>)>>,
     /// Body served for `dev/fslist/prog/` instead of the generated listing.
     listing_override: Mutex<Option<Vec<u8>>>,
+    http_answers: Mutex<HashMap<String, (u16, Vec<u8>)>>,
     /// Prefix of the next command whose answer is held back and sent just
     /// before the answer to the command after it: a late answer.
     hold_answer: Mutex<Option<String>>,
@@ -504,12 +509,31 @@ impl FakeState {
             poll_payloads: Mutex::new(std::collections::HashMap::new()),
             answer_keepalive: keepalive,
             tokens_issued: AtomicU64::new(0),
+            token_rights: AtomicU32::new(4),
+            user_is_admin: AtomicBool::new(true),
             http_keys: Mutex::new(Vec::new()),
             prog_file: Mutex::new(None),
             listing_override: Mutex::new(None),
+            http_answers: Mutex::new(HashMap::new()),
             hold_answer: Mutex::new(None),
             drop_answer: Mutex::new(None),
         })
+    }
+
+    /// Answer every `GET /{path}` with exactly this, credentials or not.
+    pub fn answer_http(&self, path: &str, status: u16, body: &[u8]) {
+        self.http_answers
+            .lock()
+            .expect("answers lock")
+            .insert(path.to_string(), (status, body.to_vec()));
+    }
+
+    pub(crate) fn http_answer(&self, path: &str) -> Option<(u16, Vec<u8>)> {
+        self.http_answers
+            .lock()
+            .expect("answers lock")
+            .get(path)
+            .cloned()
     }
 
     /// Answer `dev/fslist/prog/` with exactly `body` (still HTTP 200).
@@ -730,6 +754,31 @@ impl FakeState {
         let token = format!("eyJhbGciOiJIUzI1NiJ9.fake-token-{n}.signature");
         *self.token.lock().expect("token lock") = Some(token.clone());
         token
+    }
+
+    /// Whether the user has the Config right to put into a token. Without it
+    /// the fake issues the token all the same, short of that right.
+    pub fn set_user_is_admin(&self, admin: bool) {
+        self.user_is_admin.store(admin, Ordering::Relaxed);
+    }
+
+    /// Record the rights a `getjwt` asked for as those of the token.
+    pub(crate) fn request_rights(&self, requested: u32) {
+        self.token_rights.store(requested, Ordering::Relaxed);
+    }
+
+    pub(crate) fn granted_rights(&self) -> u32 {
+        const CONFIG: u32 = 0x8;
+        const ADMIN_SYSWS: u32 = 0x101;
+        let rights = self.token_rights.load(Ordering::Relaxed);
+        if rights & CONFIG == 0 {
+            rights
+        } else if self.user_is_admin.load(Ordering::Relaxed) {
+            // Added unasked, as firmware 17.3 does.
+            rights | ADMIN_SYSWS
+        } else {
+            rights & !CONFIG
+        }
     }
 
     pub(crate) fn current_token(&self) -> Option<String> {

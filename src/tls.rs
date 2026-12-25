@@ -284,6 +284,11 @@ pub fn explain(error: &loxwebsocket::Error, endpoint: &Endpoint) -> String {
                 "{detail} (tls = \"auto\" connects with TLS on port 443 only{ignored}. A Generation 1 Miniserver without TLS needs tls = \"off\" with its port; TLS on another port needs an explicit mode such as tls = \"loxonecloud\")"
             );
         }
+        // The library's own text offers turning admin access off, which
+        // loxInFlux cannot do: it has to read the configuration.
+        loxwebsocket::Error::AdminAccessDenied => {
+            return "the Miniserver user has no right to Loxone Config. loxInFlux reads the deployed configuration, which firmware 17.3.12.11 and later hand out only to such a user: give miniserver.user that right in the user management of Loxone Config, or configure a user that has it".to_owned();
+        }
         loxwebsocket::Error::TlsPinMismatch { .. } => {
             "the certificate's key is not the one in miniserver.cert_sha256"
         }
@@ -550,6 +555,9 @@ mod tests {
             explain(&loxwebsocket::Error::Timeout("x".into()), &explicit),
             loxwebsocket::Error::Timeout("x".into()).to_string()
         );
+        // loxInFlux cannot turn admin access off, so it never suggests that.
+        let admin = explain(&loxwebsocket::Error::AdminAccessDenied, &on_443);
+        assert!(admin.contains("Loxone Config") && !admin.contains("turn admin access off"));
     }
 
     fn file(contents: &str) -> (tempfile::TempDir, std::path::PathBuf) {

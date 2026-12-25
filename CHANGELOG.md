@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.7.0
+
+Works with Miniserver firmware 17.3.12.11, and no known vulnerability is left in
+the dependencies. **Breaking** if the Miniserver user has no right to Loxone
+Config.
+
+### Security
+
+- `rustls-webpki` 0.102.8 is gone (RUSTSEC-2026-0049, -0098, -0099, -0104 and
+  -0382). rumqttc, the MQTT client, requires it and has no release without it,
+  so rumqttc 0.25.1 is now vendored without that dependency and without the
+  unmaintained `rustls-pemfile` (see `vendor/rumqttc/PATCH.md`). loxInFlux did
+  not verify certificates with the old crate; MQTT TLS used the current one
+  before and still does.
+- `cargo audit` runs without any ignored advisory.
+
+### Fixed
+
+- **Firmware 17.3.12.11 and later:** the Miniserver answered the
+  configuration download with 403, so loxInFlux could not start. loxInFlux now
+  asks for a token with the right to Loxone Config (loxwebsocket
+  `admin_access`), which that firmware requires.
+
+### Changed
+
+- **The Miniserver user needs the right to Loxone Config** (an admin user). The
+  documentation already asked for full access; a user without that right now
+  stops at startup with an error naming the missing right, also on older
+  firmware that used to serve the configuration without it.
+- loxwebsocket 0.7.1: a throttled login (429) keeps its token instead of
+  asking for a new one at once, refusals of the configuration download name
+  the token's rights and the firmware version, the learned serial number is no
+  longer logged at `info`, and the configuration is unpacked in safe Rust only
+  (`lz4_flex` 1.0).
+- quick-xml 0.43, tokio 1.55, rustix 1.1.7 and other locked dependencies.
+  The builder image moved to Debian trixie (Rust 1.100.1).
+
 ## 0.6.0
 
 The connection to the Miniserver is now verified TLS. **Breaking** for

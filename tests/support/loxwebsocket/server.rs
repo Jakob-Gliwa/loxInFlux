@@ -86,7 +86,11 @@ pub(crate) async fn handle_connection(mut stream: TcpStream, state: Arc<FakeStat
     // Bridge-test files: served for the session token only, never for Basic
     // Auth, so a password on the HTTP path fails the test.
     if let Some(body) = state.cfg.files.get(&path) {
-        let (status, body) = if token_ok {
+        // Firmware 17.3.12.11 answers 403 to a token without the Config
+        // right, so the bridge must ask for admin access.
+        let (status, body) = if token_ok && state.granted_rights() & 0x8 == 0 {
+            (403, &[][..])
+        } else if token_ok {
             (200, body.as_slice())
         } else {
             (401, &[][..])
@@ -162,6 +166,7 @@ async fn write_http_with(
         302 => "Found",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         _ => "Not Found",
     };
     let head = format!(
@@ -214,6 +219,9 @@ fn http_response(
     authorized: bool,
     has_auth: bool,
 ) -> (u16, Vec<u8>) {
+    if let Some(answer) = state.http_answer(path) {
+        return answer;
+    }
     // The one binary route: the configuration file under `dev/fsget/prog/`.
     if path == "dev/fslist/prog/"
         && authorized
@@ -710,11 +718,16 @@ impl Session {
             if parts[0] != expected || parts[1] != TEST_USER {
                 return (json_string(""), "401".into());
             }
+            let Ok(requested) = parts[2].parse() else {
+                return (json_string(""), "400".into());
+            };
+            self.state.request_rights(requested);
             let token = self.state.issue_token();
             return (
                 format!(
                     r#"{{"token":"{token}","key":"{}","validUntil":{valid_until},"tokenRights":{},"unsecurePass":false}}"#,
-                    self.getkey_hex, parts[2]
+                    self.getkey_hex,
+                    self.state.granted_rights()
                 ),
                 "200".into(),
             );
@@ -731,7 +744,8 @@ impl Session {
             return match self.check_token_hash(rest) {
                 Ok(()) => (
                     format!(
-                        r#"{{"validUntil":{valid_until},"tokenRights":4,"unsecurePass":false}}"#
+                        r#"{{"validUntil":{valid_until},"tokenRights":{},"unsecurePass":false}}"#,
+                        self.state.granted_rights()
                     ),
                     "200".into(),
                 ),
