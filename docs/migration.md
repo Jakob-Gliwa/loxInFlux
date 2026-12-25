@@ -39,9 +39,9 @@ breaking changes is in the [README](../README.md#breaking-changes-in-050).
 5. **Switch production** to `:0.5`, keep the `/app/config` mount, drop the
    `/app/data` mount and the `[paths]` section, and optionally map port 9108 for
    health and metrics.
-6. **Optionally enable change-only writes** (`processing.only_on_change = true`
-   with `heartbeat_interval = 3600`). Adapt graph fill and rate windows to the
-   sparser data.
+6. **Optionally drop unchanged values** with Telegraf's `dedup` processor, see
+   [Writing only changes](../README.md#writing-only-changes). Adapt graph fill
+   and rate windows to the sparser data.
 7. **Delete the old configuration copies.** 0.3 wrote one `sps_*.xml` per
    Miniserver program version plus `LoxAPP3.json` into the data directory and
    never removed them; 0.5 experimental builds wrote `configuration-cache.json`.
@@ -113,7 +113,7 @@ recorded in the October audits.
    numeric values, UUID/field counts and field types before replacing production.
 3. Check AQ decimals, text fields, `/health`, queue depth, dropped values and
    Telegraf write errors. The existing production process is not modified here.
-4. Enable change-only writes with a 3600-second heartbeat when desired. Adapt
+4. Drop unchanged values in Telegraf (`processors.dedup`) when desired. Adapt
    graph fill/rate windows to sparse observations; reduction depends on the data.
 5. Telegraf remains the boundary for an optional VictoriaMetrics/VictoriaLogs
    migration. Genuine text remains available under `__text__*`. Database history

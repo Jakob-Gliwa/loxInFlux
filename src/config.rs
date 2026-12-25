@@ -271,6 +271,27 @@ impl Default for Monitoring {
         }
     }
 }
+impl Processing {
+    /// What to tell someone who still has change-only writes enabled, with the
+    /// Telegraf configuration that replaces them. Several lines.
+    pub fn deprecation_notice(&self) -> Option<String> {
+        // Telegraf always needs an interval; a day stands in for "never".
+        let seconds = match self.heartbeat_interval {
+            0 => 86400,
+            seconds => seconds,
+        };
+        self.only_on_change.then(|| {
+            format!(
+                r#"processing.only_on_change and processing.heartbeat_interval are deprecated and will be removed in a future version. Telegraf can drop unchanged values: delete both entries and add this to telegraf.conf:
+[[processors.dedup]]
+  dedup_interval = "{seconds}s"
+  [processors.dedup.tagpass]
+    application = ["loxInFlux"]
+Unlike loxInFlux, Telegraf never sends a value again by itself: it only lets the next one that arrives through once the interval has passed."#
+            )
+        })
+    }
+}
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let raw =

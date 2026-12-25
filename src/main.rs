@@ -68,6 +68,17 @@ async fn main() -> Result<ExitCode> {
     for key in &config.deprecated_keys {
         tracing::warn!(key = ?key, "Deprecated configuration entry is ignored and has no effect; accepting this entry will no longer be supported in a future version. Remove it from the configuration");
     }
+    if let Some(notice) = config.processing.deprecation_notice() {
+        // Telegraf reads every unprefixed stderr line of an execd plugin as an
+        // error, so there each line is its own warning.
+        if config.telegraf.protocol == loxinflux::config::Protocol::Execd {
+            for line in notice.lines() {
+                tracing::warn!("{line}");
+            }
+        } else {
+            tracing::warn!("{notice}");
+        }
+    }
     if args.data_dir.is_some() {
         tracing::warn!(
             "--data-dir / DATA_DIR is ignored: the Miniserver configuration is no longer stored on disk. Files left in that directory by earlier versions can be deleted"
