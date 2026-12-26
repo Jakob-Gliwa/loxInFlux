@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.7.2
+
+### Fixed
+
+- **MQTT output:** a batch could be counted as written and dropped although it
+  never reached the broker: when the connection failed while it was being sent,
+  or the broker stalled for more than five seconds. It is now sent again. The
+  affected code is there since 0.5.0. QoS 0 still has no confirmation from the
+  broker, so what the operating system accepted before a connection broke can
+  still be lost.
+- **MQTT output:** a batch above the broker's packet limit was dropped the same
+  way (Mosquitto 2.1 accepts 2 MB by default, EMQX 1 MB; this takes a
+  `batch_size` far above the default). Batches over 1 MB are now sent as several
+  messages, split between points. With a broker limit below 1 MB, a refused
+  batch is now retried instead of dropped: lower `batch_size`.
+
+### Deprecated
+
+- `processing.only_on_change` and `processing.heartbeat_interval` will be
+  removed in a future version. With `only_on_change = true` loxInFlux now logs
+  a warning with the Telegraf `dedup` configuration that replaces them. Both
+  keep working until then. See "Writing only changes" in the README, also for
+  what `dedup` does differently.
+
+### Changed
+
+- The configuration template no longer enables change-only writes, so a new
+  installation writes every value unless Telegraf drops the unchanged ones;
+  `config/telegraf.example.conf` does. Existing configurations behave as before.
+- The MQTT client is now rumqttc-v4-next 0.35.0, a maintained fork of rumqttc.
+  It confirms each publish once it has been flushed, which fixes the above, and
+  uses the current `rustls-webpki`, so `cargo audit` no longer ignores any
+  advisory. Protocol (MQTT 3.1.1, QoS 0) and configuration are unchanged.
+
 ## 0.7.1
 
 ### Changed
