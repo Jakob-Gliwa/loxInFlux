@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use rumqttc::{AsyncClient, Event, Incoming, MqttOptions, Outgoing, PublishOptions};
 use std::{
+    ops::Range,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
@@ -16,6 +17,36 @@ use tokio::{
     task::JoinHandle,
     time::{error::Elapsed, sleep, timeout},
 };
+
+/// Largest MQTT message. A longer batch is split between points to stay within
+/// the packet limit brokers ship with (Mosquitto 2 MB, EMQX 1 MB). A broker
+/// disconnects on a larger one, so sending it again would never succeed.
+const MQTT_MESSAGE_BYTES: usize = 1_000_000;
+
+/// Splits line protocol between points into pieces of at most `max` bytes. A
+/// longer point is a piece of its own.
+fn pieces(data: &str, max: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        let rest = &data.as_bytes()[start..];
+        if rest.is_empty() {
+            return None;
+        }
+        let len = if rest.len() <= max {
+            rest.len()
+        } else {
+            // After the last point that fits, else after the one that does not.
+            rest[..max]
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .or_else(|| rest.iter().position(|&b| b == b'\n'))
+                .map_or(rest.len(), |i| i + 1)
+        };
+        let piece = start..start + len;
+        start += len;
+        Some(piece)
+    })
+}
 
 enum Transport {
     Udp(UdpSocket),
@@ -354,19 +385,9 @@ async fn send(
 ) -> Result<()> {
     match transport {
         Transport::Udp(socket) => {
-            let mut start = 0;
-            let mut end = 0;
-            for line in data.split_inclusive('\n') {
-                if end - start + line.len() > udp_max {
-                    let n = socket.send(&data.as_bytes()[start..end]).await?;
-                    ensure!(n == end - start, "Partial UDP datagram");
-                    start = end;
-                }
-                end += line.len();
-            }
-            if end > start {
-                let n = socket.send(&data.as_bytes()[start..end]).await?;
-                ensure!(n == end - start, "Partial UDP datagram");
+            for piece in pieces(data, udp_max) {
+                let n = socket.send(&data.as_bytes()[piece.clone()]).await?;
+                ensure!(n == piece.len(), "Partial UDP datagram");
             }
         }
         Transport::Tcp(stream) => stream.write_all(data.as_bytes()).await?,
@@ -376,23 +397,26 @@ async fn send(
         }
         Transport::Mqtt(t) => {
             ensure!(!t.task.is_finished(), "MQTT worker stopped");
-            ensure!(
-                data.len() + t.topic.len() + 16 < 16 * 1024 * 1024,
-                "MQTT batch exceeds 16 MiB"
-            );
-            // The notice resolves once this packet is flushed, and with an
-            // error if that failed. Merely enqueuing is not a write.
-            t.client
-                .publish_tracked(
-                    t.topic.as_str(),
-                    mqtt_payload.expect("MQTT payload ownership").clone(),
-                    PublishOptions::at_most_once(),
-                )
-                .await
-                .context("MQTT worker stopped")?
-                .wait_async()
-                .await
-                .context("MQTT publish was not sent")?;
+            let payload = mqtt_payload.expect("MQTT payload ownership");
+            for piece in pieces(data, MQTT_MESSAGE_BYTES) {
+                ensure!(
+                    piece.len() + t.topic.len() + 16 < 16 * 1024 * 1024,
+                    "MQTT point exceeds 16 MiB"
+                );
+                // The notice resolves once this packet is flushed, and with an
+                // error if that failed. Merely enqueuing is not a write.
+                t.client
+                    .publish_tracked(
+                        t.topic.as_str(),
+                        payload.slice(piece),
+                        PublishOptions::at_most_once(),
+                    )
+                    .await
+                    .context("MQTT worker stopped")?
+                    .wait_async()
+                    .await
+                    .context("MQTT publish was not sent")?;
+            }
         }
     }
     Ok(())
@@ -838,6 +862,56 @@ mod tests {
             writer.close().await.unwrap();
             drop(listener);
         }
+    }
+
+    #[test]
+    fn pieces_split_between_points() {
+        let cut = |data: &'static str, max| pieces(data, max).map(|p| &data[p]).collect::<Vec<_>>();
+        assert_eq!(cut("aa\nbb\ncc\n", 6), ["aa\nbb\n", "cc\n"]);
+        assert_eq!(cut("aa\nbb\ncc\n", 100), ["aa\nbb\ncc\n"]);
+        assert_eq!(cut("aaaaaaaa\nb\n", 4), ["aaaaaaaa\n", "b\n"]);
+        assert_eq!(cut("", 4), [""; 0]);
+    }
+
+    #[tokio::test]
+    async fn mqtt_splits_a_large_batch_between_points() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let data = format!("m f=\"{}\" 1\n", "x".repeat(1000)).repeat(2500);
+        let size = data.len();
+        let broker = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            connack(&mut socket).await;
+            let mut messages = Vec::new();
+            let mut received = String::new();
+            while received.len() < size {
+                let body = packet(&mut socket).await.1;
+                let topic = 2 + usize::from(u16::from_be_bytes([body[0], body[1]]));
+                messages.push(body.len() - topic);
+                received.push_str(std::str::from_utf8(&body[topic..]).unwrap());
+            }
+            (messages, received)
+        });
+        let mut cfg = Telegraf {
+            protocol: Protocol::Mqtt,
+            ..Default::default()
+        };
+        cfg.mqtt.host = "127.0.0.1".into();
+        cfg.mqtt.port = port;
+        let metrics: Arc<Metrics> = Arc::default();
+        let mut writer = Writer::new(cfg, metrics.clone());
+        let mut batch = Batch {
+            data: data.clone(),
+            points: 2500,
+            fields: 2500,
+        };
+        writer.write(&mut batch).await.unwrap();
+        let (messages, received) = broker.await.unwrap();
+        assert_eq!(messages.len(), 3);
+        assert!(messages.iter().all(|&len| len <= MQTT_MESSAGE_BYTES));
+        assert!(received == data, "points changed or out of order");
+        assert_eq!(batch.data, data);
+        assert_eq!(metrics.points_written.load(Ordering::Relaxed), 2500);
     }
 
     async fn connack(socket: &mut tokio::net::TcpStream) {

@@ -532,6 +532,11 @@ MQTT write batches; UDP packs complete points into datagrams of at most
 the new template uses 1400 bytes to avoid fragmentation. A single point larger
 than the limit fails explicitly; use TCP for large multi-output controls.
 
+MQTT sends a batch as one message, or as several, split between points, if it is
+larger than 1 MB. That fits the default packet limits of Mosquitto and EMQX. A
+broker with a lower limit disconnects on every attempt and the batch is retried;
+lower `batch_size` or raise the broker's limit.
+
 Transport errors retain the batch and retry it with its original timestamps, so a
 partial TCP write may be replayed. If the queue fills up, loxInFlux counts the
 loss and stops with an error instead of continuing with a silent gap. Increase

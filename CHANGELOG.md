@@ -10,6 +10,11 @@
   affected code is there since 0.5.0. QoS 0 still has no confirmation from the
   broker, so what the operating system accepted before a connection broke can
   still be lost.
+- **MQTT output:** a batch above the broker's packet limit was dropped the same
+  way (Mosquitto 2.1 accepts 2 MB by default, EMQX 1 MB; this takes a
+  `batch_size` far above the default). Batches over 1 MB are now sent as several
+  messages, split between points. With a broker limit below 1 MB, a refused
+  batch is now retried instead of dropped: lower `batch_size`.
 
 ### Deprecated
 
