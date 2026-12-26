@@ -2,6 +2,15 @@
 
 ## 0.7.2
 
+### Fixed
+
+- **MQTT output:** a batch could be counted as written and dropped although it
+  never reached the broker: when the connection failed while it was being sent,
+  or the broker stalled for more than five seconds. It is now sent again. The
+  affected code is there since 0.5.0. QoS 0 still has no confirmation from the
+  broker, so what the operating system accepted before a connection broke can
+  still be lost.
+
 ### Deprecated
 
 - `processing.only_on_change` and `processing.heartbeat_interval` will be
@@ -15,6 +24,10 @@
 - The configuration template no longer enables change-only writes, so a new
   installation writes every value unless Telegraf drops the unchanged ones;
   `config/telegraf.example.conf` does. Existing configurations behave as before.
+- The MQTT client is now rumqttc-v4-next 0.35.0, a maintained fork of rumqttc.
+  It confirms each publish once it has been flushed, which fixes the above, and
+  uses the current `rustls-webpki`, so `cargo audit` no longer ignores any
+  advisory. Protocol (MQTT 3.1.1, QoS 0) and configuration are unchanged.
 
 ## 0.7.1
 

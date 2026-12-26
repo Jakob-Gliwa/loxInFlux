@@ -19,7 +19,10 @@ itoa = "1"
 loxwebsocket = { version = "=0.7.1", features = ["config"] }
 quick-xml = "0.43"
 regex = "1"
-rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
+# A maintained fork of rumqttc, whose own latest release requires a
+# rustls-webpki with open advisories and cannot tell whether a publish was
+# flushed. One maintainer, so pinned and updated deliberately.
+rumqttc = { package = "rumqttc-v4-next", version = "=0.35.0", default-features = false, features = ["use-rustls-no-provider"] }
 # Explicit ring provider for MQTT TLS: no aws-lc-rs, same provider as loxwebsocket.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ryu = "1"
