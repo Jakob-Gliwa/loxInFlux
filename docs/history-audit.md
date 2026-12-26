@@ -6,7 +6,7 @@
 > describe the state at the time.
 
 Audited 2026-10-30 against old main at
-[`0a62da1`](https://github.com/Jakob-Gliwa/loxInFlux/commit/0a62da1a).
+[`0688d05`](https://github.com/Jakob-Gliwa/loxInFlux/commit/0688d052).
 The GitHub main history and local history agree: **32 commits**. Also inspected
 all **five PRs**, the diffs of the unmerged numeric PRs, all **three issues**,
 **15 issue/PR comments**, the old regression suite and the local Cursor error
@@ -17,10 +17,10 @@ change Python dependencies and do not supply Rust application fixes.
 
 | Finding before this audit | Historical evidence | Correction and regression coverage |
 | --- | --- | --- |
-| HTTP redirects were disabled; a 302 could become a misleading “No sps configuration” error. | [`613de19`](https://github.com/Jakob-Gliwa/loxInFlux/commit/613de19705120ab312aa8c0e0c2ddae278d62973) explicitly follows redirects on the filesystem API. | Follow at most ten redirects. Real HTTP tests cover version/list/download/app redirects, same-origin Basic auth, redirect loops and removal of credentials on an origin change. |
-| HTTP-200 LL failures in filesystem/app responses lost their real status. Only version/poll responses were checked. | [`2e1c1ff`](https://github.com/Jakob-Gliwa/loxInFlux/commit/2e1c1ff5) / [PR #8](https://github.com/Jakob-Gliwa/loxInFlux/pull/8) fixed misleading archive errors for rejected downloads. | Check JSON and XML LL envelopes before interpreting the response. Tests inject 403 at fslist, fsget and LoxAPP3, checking both status and endpoint in the error. Response values and credentials are not included. |
-| The new heartbeat could revive a disappeared/invalid grabber field from cached observations; an invalid WebSocket reading could also leave an old good value alive. | The stale-field problem was fixed for cached Point templates in [`f73ac37`](https://github.com/Jakob-Gliwa/loxInFlux/commit/f73ac37161b7e7883ff5774b06fbee3a32b8902d). The Rust heartbeat introduced another route to the same symptom. | Reconcile heartbeat fields with each complete `/all` snapshot; clear invalid WebSocket observations. Tests cover missing fields, placeholders, JSON null, NaN and recovery to the same valid value. These tests failed before the fix. |
-| Execd emitted ordinary stderr log lines without the legacy severity prefixes. | `TelegrafFormatter`, retained in [`b6ea287`](https://github.com/Jakob-Gliwa/loxInFlux/commit/b6ea2871de0ffecb4586500240e0636dfca02ea3) and covered by the old logger tests. | Restore `E!`, `W!`, `I!`, `D!`, `T!` in execd mode. All five levels are checked through a real tracing subscriber. |
+| HTTP redirects were disabled; a 302 could become a misleading “No sps configuration” error. | [`c2fe34f`](https://github.com/Jakob-Gliwa/loxInFlux/commit/c2fe34f90fc02662e97f5aab31c1e5084021a9a9) explicitly follows redirects on the filesystem API. | Follow at most ten redirects. Real HTTP tests cover version/list/download/app redirects, same-origin Basic auth, redirect loops and removal of credentials on an origin change. |
+| HTTP-200 LL failures in filesystem/app responses lost their real status. Only version/poll responses were checked. | [`295f390`](https://github.com/Jakob-Gliwa/loxInFlux/commit/295f3903) / [PR #8](https://github.com/Jakob-Gliwa/loxInFlux/pull/8) fixed misleading archive errors for rejected downloads. | Check JSON and XML LL envelopes before interpreting the response. Tests inject 403 at fslist, fsget and LoxAPP3, checking both status and endpoint in the error. Response values and credentials are not included. |
+| The new heartbeat could revive a disappeared/invalid grabber field from cached observations; an invalid WebSocket reading could also leave an old good value alive. | The stale-field problem was fixed for cached Point templates in [`5ec8f16`](https://github.com/Jakob-Gliwa/loxInFlux/commit/5ec8f16bf7cf9693c2e9ffd2858dff3a029e32ac). The Rust heartbeat introduced another route to the same symptom. | Reconcile heartbeat fields with each complete `/all` snapshot; clear invalid WebSocket observations. Tests cover missing fields, placeholders, JSON null, NaN and recovery to the same valid value. These tests failed before the fix. |
+| Execd emitted ordinary stderr log lines without the legacy severity prefixes. | `TelegrafFormatter`, retained in [`3370a47`](https://github.com/Jakob-Gliwa/loxInFlux/commit/3370a47e37dd86bb8f9a3717a00f3172ac33f0fa) and covered by the old logger tests. | Restore `E!`, `W!`, `I!`, `D!`, `T!` in execd mode. All five levels are checked through a real tracing subscriber. |
 
 Telegraf treats unprefixed execd stderr as errors, so the last finding caused
 false error logs even when the bridge was healthy.
@@ -33,22 +33,22 @@ their implementation. No live Miniserver or database was used.
 
 | Old fix | Rust behavior and verification |
 | --- | --- |
-| [`3dd34fa`](https://github.com/Jakob-Gliwa/loxInFlux/commit/3dd34faeb908c93fa8884e90dc2b967ea6cc6f13): polling `VirtualTextIn` writes `all` into the control. | Excluded from polling; eligible WebSocket routes remain. Dedicated regression test. |
-| [`5bbf642`](https://github.com/Jakob-Gliwa/loxInFlux/commit/5bbf6423b5eab15ec6da4049ab5f429427edcb2f), [issue #1](https://github.com/Jakob-Gliwa/loxInFlux/issues/1): configured Miniserver port ignored. | Custom ports used by HTTP and WebSocket; 80/443 semantics retained. URL unit tests and actual HTTP/WebSocket integration tests use nonstandard ports. |
-| `5bbf642`: malformed Loxone 16 XML. | Duplicate attributes keep the first value, BOM and missing closing tags handled. Fixture regressions plus prior exact metadata comparison of three real exports. General libxml2 recovery equivalence is not claimed. |
-| [`08f039a`](https://github.com/Jakob-Gliwa/loxInFlux/commit/08f039aba80f0c354c4efb021c0490800e4f1ced), [issue #2](https://github.com/Jakob-Gliwa/loxInFlux/issues/2): missing IoData crashes; strings `false` interpreted as true. | Missing IoData gives empty defaults. Only `1`/`true`/`yes` enable Visu/VisuPwd. Added explicit cases for absent IoData and true/false flag forms. |
-| [`2a4a8ba`](https://github.com/Jakob-Gliwa/loxInFlux/commit/2a4a8ba643da44efe9dc060c1143a9d905135a6a): efficient LZ4 decoding. | Library block/frame decoding, size/CRC validation, bounded allocations; roundtrip/corruption/truncation tests. |
-| [`a673601`](https://github.com/Jakob-Gliwa/loxInFlux/commit/a6736017ff522a7ef6787bb3fbe13d8dacf2fa21), `613de19`: missing await and wrong username field in freshness checks. | Explicit awaited HTTP version check using `miniserver.user`; startup cache and repeated-load tests. |
-| `613de19`: FTP disabled on modern firmware. | HTTP fslist/fsget exclusively; full-access permission requirement documented. |
-| `2e1c1ff`: firmware 17 picks newer bare LoxCC; filename version rollover. | Content magic determines ZIP/LoxCC decoding; choose numeric timestamp first, numeric version second; fetch LoxAPP3 separately when needed. Unit and actual HTTP tests. |
-| `2e1c1ff`: linkC promotion inside discovery loop. | Two-pass discovery/promotion, with global blacklist respected. Existing link and real XML parity tests. |
-| `f73ac37`: untracked write tasks, interleaved TCP drains. | One writer awaits each batch; bounded input queue. Overflow is visible and fatal. See the backpressure qualification below. |
-| `f73ac37`: TCP writes lack newline; execd unnecessary buffering. | Every point is newline framed; recv-many batches contain immediately available points without waiting to fill. TCP socket and cancellable stdout tests. |
-| `f73ac37`: TCP retry off-by-one and zero retries incorrectly doing no work. | Positive limits mean exactly that number of attempts; zero/negative unlimited. Added exhausted-limit and recovery-after-failure tests for both nonpositive forms. |
-| `f73ac37`: secured poll sends byte-string UUID / wrong client API. | Plain UUID command, serialized fresh salt/hash/response path. Real encrypted VisuPwd integration test. |
-| `f73ac37`: incorrect MQTT callback signatures. | No Python callback adapter; typed rumqttc event loop, tested CONNECT/publish flush/DISCONNECT. |
-| `f73ac37`: import side effects, premature startup failure hangs, shutdown cancels unrelated tasks. | Explicit Rust construction, failure propagation and owned task cancellation; bridge lifecycle integration tests. No module import initialization. |
-| [`5715be4`](https://github.com/Jakob-Gliwa/loxInFlux/commit/5715be4743ce21068007775caafe3e7a735b7d1d), [`df859d7`](https://github.com/Jakob-Gliwa/loxInFlux/commit/df859d74): SIGILL and smoke bootstrap drift. | No pygixml or required AVX2/`target-cpu=native`; CI runs the real suite on amd64/arm64/macOS. Container checks now also run on native amd64 and arm64. Remote CI execution remains pending. |
+| [`fb95fe5`](https://github.com/Jakob-Gliwa/loxInFlux/commit/fb95fe5f39362cf999dad47f2967741b6c7eccdb): polling `VirtualTextIn` writes `all` into the control. | Excluded from polling; eligible WebSocket routes remain. Dedicated regression test. |
+| [`5314e7f`](https://github.com/Jakob-Gliwa/loxInFlux/commit/5314e7fc3a99ad4342d8c4dd77d0ba159c33eacc), [issue #1](https://github.com/Jakob-Gliwa/loxInFlux/issues/1): configured Miniserver port ignored. | Custom ports used by HTTP and WebSocket; 80/443 semantics retained. URL unit tests and actual HTTP/WebSocket integration tests use nonstandard ports. |
+| `5314e7f`: malformed Loxone 16 XML. | Duplicate attributes keep the first value, BOM and missing closing tags handled. Fixture regressions plus prior exact metadata comparison of three real exports. General libxml2 recovery equivalence is not claimed. |
+| [`412fc3b`](https://github.com/Jakob-Gliwa/loxInFlux/commit/412fc3b3f35bda490035e1f3633c6c418f498017), [issue #2](https://github.com/Jakob-Gliwa/loxInFlux/issues/2): missing IoData crashes; strings `false` interpreted as true. | Missing IoData gives empty defaults. Only `1`/`true`/`yes` enable Visu/VisuPwd. Added explicit cases for absent IoData and true/false flag forms. |
+| [`0cf58de`](https://github.com/Jakob-Gliwa/loxInFlux/commit/0cf58de7534dffe4484ed7231e4c1c03667ca42b): efficient LZ4 decoding. | Library block/frame decoding, size/CRC validation, bounded allocations; roundtrip/corruption/truncation tests. |
+| [`d76e94e`](https://github.com/Jakob-Gliwa/loxInFlux/commit/d76e94ecef28d81c03987672800a64e250396e9f), `c2fe34f`: missing await and wrong username field in freshness checks. | Explicit awaited HTTP version check using `miniserver.user`; startup cache and repeated-load tests. |
+| `c2fe34f`: FTP disabled on modern firmware. | HTTP fslist/fsget exclusively; full-access permission requirement documented. |
+| `295f390`: firmware 17 picks newer bare LoxCC; filename version rollover. | Content magic determines ZIP/LoxCC decoding; choose numeric timestamp first, numeric version second; fetch LoxAPP3 separately when needed. Unit and actual HTTP tests. |
+| `295f390`: linkC promotion inside discovery loop. | Two-pass discovery/promotion, with global blacklist respected. Existing link and real XML parity tests. |
+| `5ec8f16`: untracked write tasks, interleaved TCP drains. | One writer awaits each batch; bounded input queue. Overflow is visible and fatal. See the backpressure qualification below. |
+| `5ec8f16`: TCP writes lack newline; execd unnecessary buffering. | Every point is newline framed; recv-many batches contain immediately available points without waiting to fill. TCP socket and cancellable stdout tests. |
+| `5ec8f16`: TCP retry off-by-one and zero retries incorrectly doing no work. | Positive limits mean exactly that number of attempts; zero/negative unlimited. Added exhausted-limit and recovery-after-failure tests for both nonpositive forms. |
+| `5ec8f16`: secured poll sends byte-string UUID / wrong client API. | Plain UUID command, serialized fresh salt/hash/response path. Real encrypted VisuPwd integration test. |
+| `5ec8f16`: incorrect MQTT callback signatures. | No Python callback adapter; typed rumqttc event loop, tested CONNECT/publish flush/DISCONNECT. |
+| `5ec8f16`: import side effects, premature startup failure hangs, shutdown cancels unrelated tasks. | Explicit Rust construction, failure propagation and owned task cancellation; bridge lifecycle integration tests. No module import initialization. |
+| [`d281cd3`](https://github.com/Jakob-Gliwa/loxInFlux/commit/d281cd3c82989dae0d4a16d7c562826b2e436932), [`edef589`](https://github.com/Jakob-Gliwa/loxInFlux/commit/edef5896): SIGILL and smoke bootstrap drift. | No pygixml or required AVX2/`target-cpu=native`; CI runs the real suite on amd64/arm64/macOS. Container checks now also run on native amd64 and arm64. Remote CI execution remains pending. |
 
 ## Processing policy from PR #5
 
@@ -95,7 +95,7 @@ fresh-bucket/history-migration requirement in the migration guide still applies.
   exhaust the queue and stop the process with counted data loss. This is not a
   claim of lossless backpressure or exactly-once delivery.
 - **Release publishing has no Rust equivalent yet.**
-  [`eec697f`](https://github.com/Jakob-Gliwa/loxInFlux/commit/eec697f2184fe1661281297594db86b4d0b3b369)
+  [`8c748fa`](https://github.com/Jakob-Gliwa/loxInFlux/commit/8c748faa86ba185a4b2d84d498d2a5c133173b5e)
   added tag/version validation, all-test publication gates, prerelease protection
   for `latest`, and release retraction on failed gates. Current Rust CI gates
   container builds on all tests and does not publish. Any future publication

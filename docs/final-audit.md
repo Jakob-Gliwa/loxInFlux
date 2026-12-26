@@ -16,7 +16,7 @@ read only; changes and regression tests are in the Rust implementation
 
 | Repository | Reviewed reference | Branch/PR status checked again |
 | --- | --- | --- |
-| loxInFlux | [`0a62da1`](https://github.com/Jakob-Gliwa/loxInFlux/commit/0a62da1a7b840b075c2cccf2a0348b8eb4513fd7), release `5715be4` | All five PRs. #8 merged; #5 closed **unmerged**; #6 and dependency PR #7 open; #4 closed unmerged. Three remote branches: main, release/0.3.0 and dependabot. |
+| loxInFlux | [`0688d05`](https://github.com/Jakob-Gliwa/loxInFlux/commit/0688d0523ef52adf2791f6f8daf7ba197a3d8f93), release `d281cd3` | All five PRs. #8 merged; #5 closed **unmerged**; #6 and dependency PR #7 open; #4 closed unmerged. Three remote branches: main, release/0.3.0 and dependabot. |
 | loxMqttRelay | [`697f66d`](https://github.com/Jakob-Gliwa/loxMqttRelay/commit/697f66ddd5b610b126d5dbff770a9c963e86f83e), 0.5.0 | All six PRs. #28 is the merged standalone Rust port; #1 is the older PyO3 port. #2/#7/#8 merged; #11 closed unmerged. |
 | loxMqttRelay perf | [`194caa6`](https://github.com/Jakob-Gliwa/loxMqttRelay/commit/194caa6f664bcb236c577f571669a655f10904b0) | Still a separate remote branch. Borrowed JSON/allocations were compared with our fixed-schema parser; this is not an additional merged release. |
 | loxwebsocketclient-rs | [`0517b1b`](https://github.com/Jakob-Gliwa/loxwebsocketclient-rs/commit/0517b1bc73a5b5d74ffad40e3dbf4df0dc14fb29), crate 0.3.2 | One remote branch, no PRs. Compared the actual pinned client's connect/drop, pending-response, reader, callback and metrics implementations. |
@@ -44,7 +44,7 @@ contains **75 tests**: 62 unit/transport, seven encrypted bridge integration and
 six HTTP regression tests.
 
 The relevant historical lifecycle lessons are loxInFlux
-[`f73ac37`](https://github.com/Jakob-Gliwa/loxInFlux/commit/f73ac37161b7e7883ff5774b06fbee3a32b8902d),
+[`5ec8f16`](https://github.com/Jakob-Gliwa/loxInFlux/commit/5ec8f16bf7cf9693c2e9ffd2858dff3a029e32ac),
 relay [`3cfa80b`](https://github.com/Jakob-Gliwa/loxMqttRelay/commit/3cfa80b),
 [`5fa6781`](https://github.com/Jakob-Gliwa/loxMqttRelay/commit/5fa6781720242b20fb212da27817739606d87283)
 and [`5aea895`](https://github.com/Jakob-Gliwa/loxMqttRelay/commit/5aea8958b6794e4a9cbb3a53691639c5d808bbdb).
@@ -59,13 +59,13 @@ and [`reader.rs`](https://github.com/Jakob-Gliwa/loxwebsocketclient-rs/blob/0517
 | --- | --- | --- |
 | Existing TOML, CLI/environment precedence, Docker paths | Existing tables/keys and `/app/config` supported; `[paths]`, `--data-dir` and `DATA_DIR` are ignored with a warning since 0.5.0. Inactive transport settings do not reject an otherwise usable config. | Original unmodified TOML fixture, endpoint validation and container config check. Unknown keys now fail explicitly. |
 | Configured port / HTTPS / IPv6 | Same configured endpoint for HTTP and WebSocket; 443 selects HTTPS. | Unit tests plus real HTTP and encrypted WebSocket tests on nonstandard local ports. |
-| HTTP redirects and HTTP-200 LL errors, old `613de19`/`2e1c1ff` | Bounded redirects, credential stripping on origin changes, LL status checked before decoding. | Six HTTP regression tests include rejected list/download/app responses and redirect loops. |
+| HTTP redirects and HTTP-200 LL errors, old `c2fe34f`/`295f390` | Bounded redirects, credential stripping on origin changes, LL status checked before decoding. | Six HTTP regression tests include rejected list/download/app responses and redirect loops. |
 | Firmware 17 bare LoxCC, relay PR #8 | Detect content, support ZIP and bare LoxCC with block/frame LZ4, validate lengths and CRC. | Roundtrips, truncations, corrupt headers/checksums and size limits; no custom ZIP central-directory implementation copied. |
 | Numeric selection of newest export | Timestamp first, numeric format version second. | Rollover unit test; not lexicographic filename selection. |
 | XML duplicate attributes, whitespace and recovery | First duplicate wins; normalize literal XML whitespace before unescaping references; tolerate tested malformed exports. | Targeted fixtures and real-export oracle; complete libxml2 recovery equivalence is not claimed. |
 | Selective XML attributes, relay `84817fa` | Scan only C/IoData/Display/Co attributes relevant to loxInFlux. | No relay-only VI whitelist substituted for sensor discovery. Metadata parity and allocation benchmark repeated. |
 | Parent/child routes, linkC, black/whitelists | Two-pass discovery; parent filtering and filtered dynamic routes. | Unit tests plus complete metadata comparison. The old dynamic-filter bypass stays fixed. |
-| `VirtualTextIn` side effect, old `3dd34fa` | Never issue `all` polls to VirtualTextIn. | Dedicated regression; WebSocket reception remains possible. |
+| `VirtualTextIn` side effect, old `fb95fe5` | Never issue `all` polls to VirtualTextIn. | Dedicated regression; WebSocket reception remains possible. |
 | Precision, old PR #6 / Cursor discussion | Numeric values remain f64; no `int(float)` truncation. Decimal rounding remains configurable. | 10,000 finite bit patterns through JSON/line protocol, additional rounding reference checks over all supported precisions. |
 | Unit extraction, old unmerged PR #5 | Configurable; new defaults parse numeric units, compatibility setting leaves strings for Telegraf. | Date/time/sentence/unit cases and explicit legacy-processing test. Old PR state is not represented as a merged fix. |
 | Fixed-schema JSON versus relay learned layouts/perf DOM | Borrowed selective deserialization, one pass, stable duplicate-key/order semantics, validation of ignored values. | Differential tests against the old DOM, malformed Unicode/overflow/depth cases. No learned layout cache or second JSON DOM. |
