@@ -5,7 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
-use rumqttc::{AsyncClient, Event, Incoming, MqttOptions, Outgoing, QoS};
+use rumqttc::{AsyncClient, Event, Incoming, MqttOptions, Outgoing, PublishOptions};
 use std::{
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
@@ -13,7 +13,6 @@ use std::{
 use tokio::{
     io::AsyncWriteExt,
     net::{TcpStream, UdpSocket},
-    sync::watch,
     task::JoinHandle,
     time::{error::Elapsed, sleep, timeout},
 };
@@ -28,7 +27,6 @@ struct MqttTransport {
     client: AsyncClient,
     task: JoinHandle<Result<()>>,
     topic: String,
-    flushed: watch::Receiver<u64>,
 }
 impl Drop for MqttTransport {
     fn drop(&mut self) {
@@ -109,18 +107,18 @@ impl Writer {
             Protocol::Execd => Transport::Execd(crate::stdout::Output::open()?),
             Protocol::Mqtt => {
                 let cfg = &self.config.mqtt;
-                let mut options = MqttOptions::new(&cfg.client_id, &cfg.host, cfg.port);
-                options.set_keep_alive(Duration::from_secs(60));
+                let mut options = MqttOptions::new(&cfg.client_id, (cfg.host.as_str(), cfg.port));
+                options.set_keep_alive(60);
                 options.set_max_packet_size(64 * 1024, 16 * 1024 * 1024);
                 if let Some(user) = cfg.username.as_ref().filter(|user| !user.is_empty()) {
-                    options.set_credentials(user, cfg.password.as_deref().unwrap_or(""));
+                    options.set_credentials(user, cfg.password.clone().unwrap_or_default());
                 }
                 if cfg.tls {
                     options.set_transport(rumqttc::Transport::tls_with_config(
                         rumqttc::TlsConfiguration::Rustls(mqtt_tls(cfg)?),
                     ));
                 }
-                let (client, mut eventloop) = AsyncClient::new(options, 32);
+                let (client, mut eventloop) = AsyncClient::builder(options).capacity(32).build();
                 // Establish the initial session synchronously; a queue accepting
                 // publishes is not proof of a healthy broker connection.
                 loop {
@@ -134,7 +132,6 @@ impl Writer {
                 let metrics = self.metrics.clone();
                 let max = self.config.max_retries;
                 let output = self.output.clone();
-                let (flushed_tx, flushed) = watch::channel(0u64);
                 let task = tokio::spawn(async move {
                     let mut failures = 0u32;
                     let mut first_failure = None::<Instant>;
@@ -151,11 +148,6 @@ impl Writer {
                                 }
                                 failures = 0;
                                 metrics.output_ready.store(true, Ordering::Relaxed);
-                            }
-                            Ok(Event::Outgoing(Outgoing::Publish(_))) => {
-                                // EventLoop flushes the network before yielding
-                                // this event. Merely enqueuing is not a write.
-                                flushed_tx.send_modify(|n| *n = n.wrapping_add(1));
                             }
                             Ok(Event::Outgoing(Outgoing::Disconnect)) => return Ok(()),
                             Ok(_) => {}
@@ -184,7 +176,6 @@ impl Writer {
                     client,
                     task,
                     topic: cfg.topic.clone(),
-                    flushed,
                 })
             }
         });
@@ -389,21 +380,19 @@ async fn send(
                 data.len() + t.topic.len() + 16 < 16 * 1024 * 1024,
                 "MQTT batch exceeds 16 MiB"
             );
-            let before = *t.flushed.borrow_and_update();
+            // The notice resolves once this packet is flushed, and with an
+            // error if that failed. Merely enqueuing is not a write.
             t.client
-                .publish_bytes(
-                    &t.topic,
-                    QoS::AtMostOnce,
-                    false,
+                .publish_tracked(
+                    t.topic.as_str(),
                     mqtt_payload.expect("MQTT payload ownership").clone(),
+                    PublishOptions::at_most_once(),
                 )
-                .await?;
-            while *t.flushed.borrow_and_update() == before {
-                t.flushed
-                    .changed()
-                    .await
-                    .context("MQTT worker stopped before publishing")?;
-            }
+                .await
+                .context("MQTT worker stopped")?
+                .wait_async()
+                .await
+                .context("MQTT publish was not sent")?;
         }
     }
     Ok(())
@@ -849,5 +838,67 @@ mod tests {
             writer.close().await.unwrap();
             drop(listener);
         }
+    }
+
+    async fn connack(socket: &mut tokio::net::TcpStream) {
+        assert_eq!(packet(socket).await.0, 0x10);
+        socket.write_all(&[0x20, 2, 0, 0]).await.unwrap();
+    }
+
+    /// Writes one batch, too large for the socket buffers, to a broker whose
+    /// first connection fails: it hangs (`stall`) or is cut mid-write. The batch
+    /// counts as written only once it has arrived on the next connection.
+    async fn delivered_after_a_failed_connection(stall: bool) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (received, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+        let broker = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.unwrap();
+            connack(&mut first).await;
+            if !stall {
+                first.read_exact(&mut vec![0; 64 * 1024]).await.unwrap();
+                // Unread data is left behind, so the client's write fails.
+                drop(first);
+            }
+            let (mut second, _) = listener.accept().await.unwrap();
+            connack(&mut second).await;
+            received.send(packet(&mut second).await.1.len()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        let mut cfg = Telegraf {
+            protocol: Protocol::Mqtt,
+            ..Default::default()
+        };
+        cfg.mqtt.host = "127.0.0.1".into();
+        cfg.mqtt.port = port;
+        let metrics: Arc<Metrics> = Arc::default();
+        let mut writer = Writer::new(cfg, metrics.clone());
+        let data = format!("m f=\"{}\" 1\n", "x".repeat(12 << 20));
+        let size = data.len();
+        let mut batch = Batch {
+            data,
+            points: 1,
+            fields: 1,
+        };
+        timeout(Duration::from_secs(30), writer.write(&mut batch))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(metrics.points_written.load(Ordering::Relaxed), 1);
+        let body = timeout(Duration::from_secs(5), arrived.recv())
+            .await
+            .expect("counted as written but never arrived");
+        assert!(body.unwrap() > size);
+        broker.abort();
+    }
+
+    #[tokio::test]
+    async fn mqtt_resends_a_batch_cut_off_mid_write() {
+        delivered_after_a_failed_connection(false).await;
+    }
+
+    #[tokio::test]
+    async fn mqtt_resends_a_batch_to_a_stalled_broker() {
+        delivered_after_a_failed_connection(true).await;
     }
 }
